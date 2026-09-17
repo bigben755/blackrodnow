@@ -11,7 +11,6 @@ const TYPES = [
     "School news",
     "Club update",
     "Volunteer request",
-    "Local business offer",
     "Public notice",
     "Charity appeal",
 ];

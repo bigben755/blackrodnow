@@ -8,6 +8,7 @@ import {
     VolunteerCard,
 } from "@/components/Cards";
 import NewsletterSection from "@/components/NewsletterSection";
+import { isDirectoryListed } from "@/lib/orgPolicy";
 import {
     ArrowRight,
     Heart,
@@ -187,6 +188,7 @@ export default function Home() {
 
     const organisationActivity = useMemo(() => {
         return orgs
+            .filter((org) => isDirectoryListed(org))
             .map((org) => ({
                 org,
                 upcomingEvents: sortedByDate.filter(
@@ -223,33 +225,10 @@ export default function Home() {
                 (org) => org.slug === "blackrod-bloomers"
             ) ||
             featuredOrgs[0] ||
-            orgs[0]
+            orgs.find((org) => isDirectoryListed(org)) ||
+            null
         );
     }, [orgs, featuredOrgs]);
-
-    const featuredBusiness = useMemo(() => {
-        if (orgs.length === 0) return null;
-
-        const preferred = orgs.find(
-            (org) =>
-                org.slug ===
-                "douglas-valley-golf-club"
-        );
-
-        if (
-            preferred &&
-            preferred.slug !== spotlightOrg?.slug
-        ) {
-            return preferred;
-        }
-
-        return (
-            orgs.find(
-                (org) =>
-                    org.slug !== spotlightOrg?.slug
-            ) || null
-        );
-    }, [orgs, spotlightOrg]);
 
     const orgName = (slug) =>
         orgs.find((org) => org.slug === slug)?.name;
@@ -856,7 +835,7 @@ export default function Home() {
             )}
 
             {/* SPOTLIGHTS */}
-            {(spotlightOrg || featuredBusiness) && (
+            {spotlightOrg && (
                 <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-14 sm:pb-16">
                     <div className="grid lg:grid-cols-2 gap-6">
                         {spotlightOrg && (
@@ -922,75 +901,6 @@ export default function Home() {
                                         className="inline-flex w-fit items-center gap-1 mt-auto pt-2 px-5 py-2.5 rounded-full text-sm font-semibold bg-primary text-primary-foreground"
                                     >
                                         Discover more
-                                        <ArrowRight className="h-3.5 w-3.5" />
-                                    </Link>
-                                </div>
-                            </div>
-                        )}
-
-                        {featuredBusiness && (
-                            <div
-                                data-testid="business-spotlight"
-                                className="rounded-3xl border border-border bg-surface overflow-hidden flex flex-col"
-                            >
-                                <div className="relative aspect-[16/9] overflow-hidden bg-muted">
-                                    {featuredBusiness.cover_path ||
-                                    featuredBusiness.cover ? (
-                                        <img
-                                            src={
-                                                featuredBusiness.cover_path
-                                                    ? api.orgCoverUrl(
-                                                          featuredBusiness.slug,
-                                                          featuredBusiness.updated_at ||
-                                                              ""
-                                                      )
-                                                    : featuredBusiness.cover
-                                            }
-                                            alt={
-                                                featuredBusiness.name
-                                            }
-                                            className="absolute inset-0 h-full w-full object-cover"
-                                        />
-                                    ) : (
-                                        <div
-                                            className="absolute inset-0"
-                                            style={{
-                                                background: `linear-gradient(135deg, ${
-                                                    featuredBusiness.brandColor ||
-                                                    "#0052FF"
-                                                }CC, ${
-                                                    featuredBusiness.brandColor ||
-                                                    "#0052FF"
-                                                }44)`,
-                                            }}
-                                        />
-                                    )}
-
-                                    <span className="absolute top-4 left-4 px-3 py-1 rounded-full bg-foreground text-background text-[10px] font-bold tracking-wider uppercase">
-                                        Local spotlight
-                                    </span>
-                                </div>
-
-                                <div className="p-6 sm:p-8 flex flex-col gap-3 flex-1">
-                                    <h3 className="font-display font-bold text-2xl">
-                                        {
-                                            featuredBusiness.name
-                                        }
-                                    </h3>
-
-                                    {featuredBusiness.about && (
-                                        <p className="text-sm text-muted-foreground line-clamp-4">
-                                            {
-                                                featuredBusiness.about
-                                            }
-                                        </p>
-                                    )}
-
-                                    <Link
-                                        to={`/organisations/${featuredBusiness.slug}`}
-                                        className="inline-flex w-fit items-center gap-1 mt-auto pt-2 px-5 py-2.5 rounded-full text-sm font-semibold border-2 border-foreground"
-                                    >
-                                        View profile
                                         <ArrowRight className="h-3.5 w-3.5" />
                                     </Link>
                                 </div>
@@ -1081,10 +991,11 @@ export default function Home() {
 
                             <p className="mt-3 max-w-2xl text-sm sm:text-base text-background/70 leading-relaxed">
                                 Put your club, group, school,
-                                charity, venue or local business on
-                                Blackrod Now. Your listing is free
-                                and helps residents discover what
-                                you do.
+                                charity or venue on Blackrod Now.
+                                Your listing is free and helps
+                                residents discover what you do.
+                                Businesses that host activities
+                                can list those events too.
                             </p>
 
                             <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 text-sm text-background/70">

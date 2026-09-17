@@ -8,6 +8,7 @@ import { useNavigate } from "react-router-dom";
 const initial = {
     name: "",
     category: "Community groups",
+    orgType: "community",
     short: "",
     about: "",
     logo: "✨",
@@ -80,7 +81,8 @@ export default function AddOrganisation() {
             await addOrg({
                 slug,
                 name: form.name,
-                category: form.category,
+                category: form.orgType === "business_host" ? "Activity hosts" : form.category,
+                org_type: form.orgType,
                 short: form.short,
                 about: form.about,
                 does: form.about,
@@ -138,7 +140,12 @@ export default function AddOrganisation() {
                     Add your organisation
                 </h1>
                 <p className="mt-2 text-muted-foreground text-sm">
-                    Free for clubs, schools, charities, faith groups and local businesses serving Blackrod.
+                    Free for clubs, schools, charities, faith groups and community organisations serving
+                    Blackrod. Businesses that host activities can list those events too — see{" "}
+                    <button type="button" onClick={() => navigate("/listing-policy")} className="text-primary font-semibold hover:underline">
+                        who gets listed
+                    </button>
+                    .
                 </p>
                 <div className="mt-4 rounded-2xl border border-border bg-surface p-4 text-sm text-muted-foreground">
                     <div className="font-semibold text-foreground">What happens next</div>
@@ -169,9 +176,44 @@ export default function AddOrganisation() {
                 <Field label="Organisation name" required>
                     <input data-testid="ao-name" required value={form.name} onChange={set("name")} className={inp} />
                 </Field>
+                <Field label="Who are you?" required>
+                    <div className="space-y-2">
+                        <label className="flex items-start gap-2 text-sm">
+                            <input
+                                data-testid="ao-type-community"
+                                type="radio"
+                                name="orgType"
+                                className="mt-1"
+                                checked={form.orgType !== "business_host"}
+                                onChange={() => setForm((f) => ({ ...f, orgType: "community" }))}
+                            />
+                            <span>
+                                <span className="font-semibold">Community group, club, charity, school or faith group</span>
+                                <span className="block text-xs text-muted-foreground">Full directory profile with events, updates and volunteering.</span>
+                            </span>
+                        </label>
+                        <label className="flex items-start gap-2 text-sm">
+                            <input
+                                data-testid="ao-type-business"
+                                type="radio"
+                                name="orgType"
+                                className="mt-1"
+                                checked={form.orgType === "business_host"}
+                                onChange={() => setForm((f) => ({ ...f, orgType: "business_host" }))}
+                            />
+                            <span>
+                                <span className="font-semibold">Business that hosts activities</span>
+                                <span className="block text-xs text-muted-foreground">
+                                    Your activities appear in the events calendar with a “Hosted by” line. Businesses
+                                    aren't shown in the organisations directory and can't post promotions.
+                                </span>
+                            </span>
+                        </label>
+                    </div>
+                </Field>
                 <div className="grid sm:grid-cols-2 gap-4">
                     <Field label="Type / category" required>
-                        <select data-testid="ao-category" value={form.category} onChange={set("category")} className={inp}>
+                        <select data-testid="ao-category" value={form.orgType === "business_host" ? "Activity hosts" : form.category} onChange={set("category")} disabled={form.orgType === "business_host"} className={inp}>
                             {ORG_TYPES.map((c) => (
                                 <option key={c}>{c}</option>
                             ))}

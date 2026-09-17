@@ -3,6 +3,8 @@ import { useApp } from "@/context/AppContext";
 import { OrgCard } from "@/components/Cards";
 import NewsletterSection from "@/components/NewsletterSection";
 import { ORG_TYPES } from "@/data/mockData";
+import { isDirectoryListed } from "@/lib/orgPolicy";
+import { Link } from "react-router-dom";
 import { Search } from "lucide-react";
 
 export default function Organisations() {
@@ -12,7 +14,7 @@ export default function Organisations() {
 
     const filtered = useMemo(() => {
         return orgs
-            .filter((o) => o.status !== "pending")
+            .filter(isDirectoryListed)
             .filter((o) =>
                 query
                     ? `${o.name} ${o.short} ${o.about}`.toLowerCase().includes(query.toLowerCase())
@@ -29,7 +31,16 @@ export default function Organisations() {
                     Organisations in Blackrod
                 </h1>
                 <p className="mt-2 text-muted-foreground text-sm">
-                    Clubs, schools, local businesses, charities and community groups — all in one place.
+                    Clubs, schools, charities and community groups that run activities for Blackrod and the
+                    local area — all in one place.
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                    Businesses that host activities appear on their event listings rather than in this
+                    directory — see{" "}
+                    <Link to="/listing-policy" className="text-primary font-semibold hover:underline">
+                        who gets listed
+                    </Link>
+                    .
                 </p>
             </div>
 

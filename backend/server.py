@@ -75,6 +75,18 @@ ADMIN_SENDER_EMAILS = [
 ADMIN_INBOX_EMAILS = [
     s.strip() for s in os.environ.get("ADMIN_INBOX_EMAILS", ",".join(ADMIN_SENDER_EMAILS)).split(",") if s.strip()
 ]
+
+# Inbound mail allow-list — the Resend account is shared across projects, so
+# only accept mail addressed to this site. Entries may be full addresses or
+# "@domain.tld" to accept a whole domain.
+INBOUND_ALLOWED_RECIPIENTS = [
+    s.strip().lower()
+    for s in os.environ.get(
+        "INBOUND_ALLOWED_RECIPIENTS",
+        ",".join(ADMIN_INBOX_EMAILS + ADMIN_SENDER_EMAILS),
+    ).split(",")
+    if s.strip()
+]
 RESEND_WEBHOOK_SIGNING_SECRET = os.environ.get("RESEND_WEBHOOK_SIGNING_SECRET", "")
 RESEND_WEBHOOK_TOLERANCE_SECONDS = int(os.environ.get("RESEND_WEBHOOK_TOLERANCE_SECONDS", "300"))
 WEB_WIZARD_TO_EMAIL = os.environ.get("WEB_WIZARD_TO_EMAIL", SENDER_EMAIL)
@@ -276,6 +288,32 @@ def _extract_header_value(headers: Any, key: str) -> str:
     return ""
 
 
+def _recipient_addresses(value: Any) -> List[str]:
+    """Normalise a webhook 'to' field (string, dict or list) to lowercase addresses."""
+    if value is None:
+        return []
+    items = value if isinstance(value, list) else [value]
+    out: List[str] = []
+    for item in items:
+        addr = _extract_email_address(item)
+        if addr:
+            out.append(addr)
+    return out
+
+
+def _inbound_recipient_allowed(address: str) -> bool:
+    addr = (address or "").strip().lower()
+    if not addr or not INBOUND_ALLOWED_RECIPIENTS:
+        return False
+    for entry in INBOUND_ALLOWED_RECIPIENTS:
+        if entry.startswith("@"):
+            if addr.endswith(entry):
+                return True
+        elif addr == entry:
+            return True
+    return False
+
+
 def _html_to_text(source_html: str) -> str:
     html_text = str(source_html or "")
     if not html_text:
@@ -334,6 +372,7 @@ def resend_send(
     bcc: Optional[List[str]] = None,
     attachments: Optional[List[Dict[str, Any]]] = None,
     text: Optional[str] = None,
+    headers: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Send via Resend. Returns dict with ok flag + provider id or mock note.
 
@@ -367,6 +406,8 @@ def resend_send(
         payload: Dict[str, Any] = {"from": from_field, "to": [to_email], "subject": subject, "html": html}
         if text:
             payload["text"] = text
+        if headers:
+            payload["headers"] = dict(headers)
         if bcc:
             payload["bcc"] = bcc
         if attachments:
@@ -765,6 +806,9 @@ class Organisation(BaseModel):
     cover_path: Optional[str] = None
     upcoming: int = 0
     status: Literal["approved", "pending", "rejected", "suspended", "archived"] = "approved"
+    # Activity-first policy: business hosts are listed only through the
+    # activities they run — never in the public directory.
+    org_type: Literal["community", "charity", "business_host"] = "community"
     verified: bool = False
     owner_email: Optional[EmailStr] = None
     admin_emails: List[EmailStr] = []
@@ -851,11 +895,19 @@ class AdminMessage(BaseModel):
     to_email: Optional[str] = None
     subject: str
     body: str
+    body_text: Optional[str] = None
+    body_html: Optional[str] = None
+    reply_to: Optional[str] = None
+    resend_email_id: Optional[str] = None
+    internet_message_id: Optional[str] = None
+    received_at: Optional[str] = None
+    attachments: Optional[List[Dict[str, Any]]] = None
     in_reply_to: Optional[str] = None  # notification id the org is replying to
     parent_message_id: Optional[str] = None
     direction: Literal["inbound_org", "outbound_admin"] = "inbound_org"
     delivery: Optional[Dict[str, Any]] = None
     read: bool = False
+    archived: bool = False
     created_at: str = Field(default_factory=now_iso)
 
 
@@ -1179,7 +1231,7 @@ DEFAULT_ORGANISATION_CATEGORIES = [
     "Education",
     "Charities & social",
     "Venues & spaces",
-    "Local business",
+    "Activity hosts",
     "Other",
 ]
 
@@ -1199,7 +1251,9 @@ async def admin_stats():
         "orgs_pending": await db.orgs.count_documents({"status": "pending"}),
         "org_edit_requests_pending": await db.org_edit_requests.count_documents({"status": "pending"}),
         "subscribers": await db.subscribers.count_documents({"unsubscribed": False}),
-        "messages_unread": await db.messages.count_documents({"read": False}),
+        "messages_unread": await db.messages.count_documents(
+            {"read": False, "archived": {"$ne": True}, "direction": {"$ne": "outbound_admin"}}
+        ),
         "analytics": await _build_site_analytics(),
     }
 
@@ -1365,7 +1419,8 @@ async def seed_from_payload(payload: SeedPayload, force: bool = False):
 # ─────────── Organisations ───────────
 @api.get("/organisations")
 async def list_organisations(include_pending: bool = False):
-    q = {} if include_pending else {"status": "approved"}
+    # Public default excludes business hosts — they surface via their events only.
+    q = {} if include_pending else {"status": "approved", "org_type": {"$ne": "business_host"}}
     return await db.orgs.find(q, {"_id": 0}).to_list(1000)
 
 
@@ -1452,6 +1507,8 @@ async def admin_org_status(
     status = body.get("status", "approved")
     existing = await _find_org(slug)
     updates: Dict[str, Any] = {"status": status, "updated_at": now_iso()}
+    if body.get("org_type") in ("community", "charity", "business_host"):
+        updates["org_type"] = body["org_type"]
     if status == "suspended":
         updates["suspended_at"] = now_iso()
     if status == "archived":
@@ -2783,6 +2840,131 @@ async def reset_org_password(
     return {"ok": True, "slug": slug}
 
 
+# ─────────── Org self-service password reset ───────────
+ORG_RESET_TOKEN_TTL_MINUTES = 60
+ORG_RESET_MAX_PER_HOUR = 3
+
+
+def _mask_email(address: str) -> str:
+    addr = (address or "").strip()
+    if "@" not in addr:
+        return ""
+    local, domain = addr.split("@", 1)
+    if len(local) <= 2:
+        masked = (local[:1] or "*") + "***"
+    else:
+        masked = f"{local[0]}***{local[-1]}"
+    return f"{masked}@{domain}"
+
+
+def _hash_reset_token(token: str) -> str:
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+
+async def _find_valid_reset_doc(token: str) -> Optional[Dict[str, Any]]:
+    token = (token or "").strip()
+    if not token:
+        return None
+    doc = await db.org_password_resets.find_one({"token_hash": _hash_reset_token(token)}, {"_id": 0})
+    if not doc or doc.get("used"):
+        return None
+    if str(doc.get("expires_at") or "") < now_iso():
+        return None
+    return doc
+
+
+class OrgPasswordResetConfirmReq(BaseModel):
+    token: str
+    new_password: str
+
+
+@api.post("/organisations/{slug}/password/reset-request")
+async def org_password_reset_request(slug: str):
+    """Self-service reset: always returns a generic response so the endpoint
+    can't be used to probe which organisations exist or have emails set."""
+    generic = {"ok": True, "message": "If this organisation has a contact email on file, a reset link has been sent."}
+    try:
+        org = await _find_org(slug)
+    except HTTPException:
+        return generic
+
+    one_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    recent = await db.org_password_resets.count_documents({"slug": slug, "created_at": {"$gte": one_hour_ago}})
+    if recent >= ORG_RESET_MAX_PER_HOUR:
+        return generic
+
+    recipient = _org_contact_email(org)
+    if not recipient or not EMAIL_RE.match(recipient):
+        return generic
+
+    token = secrets.token_urlsafe(32)
+    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=ORG_RESET_TOKEN_TTL_MINUTES)).isoformat()
+    await db.org_password_resets.insert_one({
+        "id": new_id(),
+        "slug": slug,
+        "token_hash": _hash_reset_token(token),
+        "used": False,
+        "created_at": now_iso(),
+        "expires_at": expires_at,
+    })
+
+    org_name = org.get("name") or slug
+    reset_url = f"{PUBLIC_URL.rstrip('/')}/organisation/reset-password?token={token}"
+    html_body = (
+        f"<p>Hello,</p>"
+        f"<p>A password reset was requested for <strong>{html.escape(org_name)}</strong> on Blackrod Now.</p>"
+        f"<p><a href='{reset_url}' style='display:inline-block;padding:12px 24px;background:#000;color:#fff;border-radius:9999px;font-weight:bold;text-decoration:none'>Set a new password</a></p>"
+        f"<p>Or copy this link into your browser:<br>{reset_url}</p>"
+        f"<p>The link expires in {ORG_RESET_TOKEN_TTL_MINUTES} minutes and can be used once. "
+        f"If you didn't request this, you can ignore this email — your password is unchanged.</p>"
+        + _EMAIL_SIGNATURE
+    )
+    asyncio.create_task(asyncio.to_thread(
+        resend_send,
+        recipient,
+        f"Reset your {org_name} password on Blackrod Now",
+        html_body,
+    ))
+    await _audit(
+        action="org_password_reset_requested",
+        entity_type="org",
+        entity_id=slug,
+        summary=f"Self-service password reset link emailed for {org_name}",
+        actor="public",
+    )
+    return {**generic, "email_hint": _mask_email(recipient)}
+
+
+@api.get("/organisations/password-reset/validate")
+async def org_password_reset_validate(token: str = ""):
+    doc = await _find_valid_reset_doc(token)
+    if not doc:
+        return {"ok": False}
+    org = await db.orgs.find_one({"slug": doc["slug"]}, {"_id": 0, "slug": 1, "name": 1})
+    return {"ok": True, "slug": doc["slug"], "org_name": (org or {}).get("name") or doc["slug"]}
+
+
+@api.post("/organisations/password-reset/confirm")
+async def org_password_reset_confirm(req: OrgPasswordResetConfirmReq):
+    doc = await _find_valid_reset_doc(req.token)
+    if not doc:
+        raise HTTPException(400, "This reset link is invalid or has expired — request a new one")
+    new_password = (req.new_password or "").strip()
+    if len(new_password) < 8:
+        raise HTTPException(400, "New password must be at least 8 characters")
+    slug = doc["slug"]
+    await _set_org_password(slug, new_password, updated_by="self-service-reset")
+    await db.org_password_resets.update_one({"id": doc["id"]}, {"$set": {"used": True, "used_at": now_iso()}})
+    await _audit(
+        action="org_password_reset",
+        entity_type="org",
+        entity_id=slug,
+        summary="Organisation password reset via emailed link",
+        actor="org",
+    )
+    return {"ok": True, "slug": slug}
+
+
 @api.post("/admin/organisations/{slug}/impersonate")
 async def admin_impersonate_org(
     slug: str,
@@ -3703,6 +3885,9 @@ async def create_feed_post(
     admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
 ):
     _require_org_write_access(post.orgSlug, org_auth, admin_code)
+    org = await db.orgs.find_one({"slug": post.orgSlug}, {"_id": 0, "org_type": 1})
+    if (org or {}).get("org_type") == "business_host":
+        raise HTTPException(403, "Activity hosts can publish events, but not promotional feed updates")
     await db.feed.insert_one(post.model_dump())
     _push_org_feed_update(post.model_dump())
     return post
@@ -5590,18 +5775,25 @@ async def admin_delete_message(mid: str):
 
 class AdminMessageBulkReq(BaseModel):
     ids: List[str]
-    action: Literal["delete", "archive"]
+    action: Literal["delete", "archive", "unarchive", "read", "unread"]
 
 
 @api.post("/admin/messages/bulk")
 async def admin_bulk_message_action(req: AdminMessageBulkReq):
     if not req.ids:
         raise HTTPException(400, "No message IDs supplied")
+    q = {"id": {"$in": req.ids}}
     if req.action == "delete":
-        await db.messages.delete_many({"id": {"$in": req.ids}})
+        await db.messages.delete_many(q)
+    elif req.action == "archive":
+        await db.messages.update_many(q, {"$set": {"archived": True, "read": True}})
+    elif req.action == "unarchive":
+        await db.messages.update_many(q, {"$set": {"archived": False}})
+    elif req.action == "read":
+        await db.messages.update_many(q, {"$set": {"read": True}})
     else:
-        await db.messages.update_many({"id": {"$in": req.ids}}, {"$set": {"read": True}})
-    return {"ok": True, "affected": len(req.ids)}
+        await db.messages.update_many(q, {"$set": {"read": False}})
+    return {"ok": True, "affected": len(req.ids), "action": req.action}
 
 
 def _retrieve_resend_received_email(email_id: str) -> Dict[str, Any]:
@@ -5670,6 +5862,13 @@ async def resend_webhook_email_received(request: Request):
     if duplicate:
         return {"ok": True, "duplicate": True, "message_id": duplicate.get("id")}
 
+    # The Resend account is shared across projects — drop mail that isn't
+    # addressed to one of this site's inbound addresses.
+    webhook_recipients = _recipient_addresses(webhook_data.get("to"))
+    if webhook_recipients and not any(_inbound_recipient_allowed(r) for r in webhook_recipients):
+        logger.info("Dropping inbound email %s for foreign recipients %s", resend_email_id, webhook_recipients)
+        return {"ok": True, "dropped": True, "recipients": webhook_recipients}
+
     received: Optional[Dict[str, Any]] = None
     retrieval_error: Optional[Exception] = None
     for attempt in range(3):
@@ -5697,6 +5896,11 @@ async def resend_webhook_email_received(request: Request):
         raise HTTPException(503, "Could not retrieve received email content from Resend")
 
     data = {**webhook_data, **received}
+    recipients = _recipient_addresses(data.get("to")) or webhook_recipients
+    if recipients and not any(_inbound_recipient_allowed(r) for r in recipients):
+        logger.info("Dropping inbound email %s for foreign recipients %s", resend_email_id, recipients)
+        return {"ok": True, "dropped": True, "recipients": recipients}
+
     from_field = data.get("from") or data.get("sender") or data.get("from_email") or ""
     from_email = _extract_email_address(from_field)
 
@@ -5724,6 +5928,14 @@ async def resend_webhook_email_received(request: Request):
     if not body_text:
         body_text = "(Email contained no readable message body)"
 
+    reply_to_header = str(
+        data.get("reply_to")
+        or _extract_header_value(headers, "reply-to")
+        or ""
+    ).strip() or None
+    received_at = str(data.get("created_at") or data.get("received_at") or "").strip() or now_iso()
+    attachment_meta = received.get("attachments") or webhook_data.get("attachments") or []
+
     org_slug = None
     if from_email:
         org = await db.orgs.find_one({"email": from_email}, {"_id": 0, "slug": 1, "name": 1})
@@ -5738,6 +5950,13 @@ async def resend_webhook_email_received(request: Request):
         from_name=from_name or None,
         subject=subject,
         body=body_text,
+        body_text=body_text,
+        body_html=body_html or None,
+        reply_to=reply_to_header,
+        resend_email_id=resend_email_id,
+        internet_message_id=internet_message_id,
+        received_at=received_at,
+        attachments=attachment_meta or None,
         in_reply_to=in_reply_to,
         direction="inbound_org",
         delivery={
@@ -5749,7 +5968,7 @@ async def resend_webhook_email_received(request: Request):
             "svix_id": svix_id,
             "retrieved_full_message": True,
             "has_html": bool(body_html),
-            "attachments": received.get("attachments") or webhook_data.get("attachments") or [],
+            "attachments": attachment_meta,
         },
     )
     await db.messages.insert_one(created.model_dump())
@@ -5770,13 +5989,25 @@ class AdminMessageReplyReq(BaseModel):
     from_name: Optional[str] = None
 
 
+def _reply_subject(original_subject: str) -> str:
+    """Build a reply subject without stacking Re:/Fwd: prefixes."""
+    base = str(original_subject or "").strip()
+    while True:
+        m = re.match(r"^(re|fwd?|fw)\s*:\s*", base, re.IGNORECASE)
+        if not m:
+            break
+        base = base[m.end():].strip()
+    return f"Re: {base}" if base else "Re: (No subject)"
+
+
 @api.post("/admin/messages/{mid}/reply")
 async def admin_reply_to_message(mid: str, req: AdminMessageReplyReq):
     original = await db.messages.find_one({"id": mid}, {"_id": 0})
     if not original:
         raise HTTPException(404, "Message not found")
 
-    recipient = (original.get("from_email") or "").strip().lower()
+    recipient = (original.get("reply_to") or original.get("from_email") or "").strip().lower()
+    recipient = _extract_email_address(recipient)
     if not recipient and original.get("from_org_slug"):
         org = await db.orgs.find_one({"slug": original["from_org_slug"]}, {"_id": 0, "email": 1})
         recipient = ((org or {}).get("email") or "").strip().lower()
@@ -5789,7 +6020,15 @@ async def admin_reply_to_message(mid: str, req: AdminMessageReplyReq):
     if not (req.body or "").strip():
         raise HTTPException(400, "Reply body is required")
 
-    subject = (req.subject or f"Re: {original.get('subject', '').strip()}").strip()
+    subject = (req.subject or "").strip() or _reply_subject(original.get("subject", ""))
+    if re.match(r"^(re|fwd?|fw)\s*:\s*(re|fwd?|fw)\s*:", subject, re.IGNORECASE):
+        subject = _reply_subject(subject)
+    # Thread the reply in the recipient's mail client.
+    thread_headers: Dict[str, str] = {}
+    original_mid = (original.get("internet_message_id") or (original.get("delivery") or {}).get("internet_message_id") or "").strip()
+    if original_mid:
+        thread_headers["In-Reply-To"] = original_mid
+        thread_headers["References"] = original_mid
     html_payload = _render_admin_email_html(subject, req.body, from_addr)
     result = await asyncio.to_thread(
         resend_send,
@@ -5798,6 +6037,10 @@ async def admin_reply_to_message(mid: str, req: AdminMessageReplyReq):
         html_payload,
         from_addr,
         req.from_name or SENDER_NAME,
+        None,
+        None,
+        None,
+        thread_headers or None,
     )
 
     created = AdminMessage(
@@ -5807,6 +6050,7 @@ async def admin_reply_to_message(mid: str, req: AdminMessageReplyReq):
         to_email=recipient,
         subject=subject,
         body=req.body,
+        body_text=req.body,
         in_reply_to=original.get("in_reply_to") or original.get("id"),
         parent_message_id=original.get("id"),
         direction="outbound_admin",
@@ -5816,6 +6060,56 @@ async def admin_reply_to_message(mid: str, req: AdminMessageReplyReq):
     await db.messages.insert_one(created.model_dump())
     await db.messages.update_one({"id": original.get("id")}, {"$set": {"read": True}})
     return {"ok": bool(result.get("ok")), "message": created, "delivery": result}
+
+
+@api.post("/admin/messages/backfill-bodies")
+async def admin_backfill_message_bodies(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    """Re-fetch full bodies from Resend for inbound messages stored without one."""
+    _require_admin_from_request(request, authorization, admin_code)
+    candidates = await db.messages.find(
+        {
+            "direction": "inbound_org",
+            "$or": [
+                {"body_html": {"$in": [None, ""]}, "body_text": {"$in": [None, ""]}},
+                {"body": {"$regex": "^\\((No message body|Email contained no readable)"}},
+            ],
+        },
+        {"_id": 0},
+    ).to_list(200)
+    updated, failed, skipped = 0, 0, 0
+    for msg in candidates[:50]:
+        email_id = (msg.get("resend_email_id") or (msg.get("delivery") or {}).get("resend_email_id") or "").strip()
+        if not email_id:
+            skipped += 1
+            continue
+        try:
+            received = await asyncio.to_thread(_retrieve_resend_received_email, email_id)
+        except Exception as exc:
+            logger.warning("Backfill retrieval failed for %s: %s", email_id, exc)
+            failed += 1
+            continue
+        body_text = str(received.get("text") or "").strip()
+        body_html = str(received.get("html") or "").strip()
+        if not body_text and body_html:
+            body_text = _html_to_text(body_html)
+        if not body_text and not body_html:
+            skipped += 1
+            continue
+        await db.messages.update_one(
+            {"id": msg["id"]},
+            {"$set": {
+                "body": body_text or msg.get("body") or "",
+                "body_text": body_text or None,
+                "body_html": body_html or None,
+                "resend_email_id": email_id,
+            }},
+        )
+        updated += 1
+    return {"ok": True, "candidates": len(candidates), "updated": updated, "failed": failed, "skipped": skipped}
 
 
 # ─────────── Documents (per org) ───────────
@@ -10239,6 +10533,19 @@ async def admin_email_send(request: Request):
         else:
             failed += 1
         results.append({"to": addr, **{k: r.get(k) for k in ("ok", "id", "error", "mocked", "attachments")}})
+        # Record in the admin email centre "Sent" folder.
+        record = AdminMessage(
+            from_name=req.from_name or SENDER_NAME,
+            from_email=from_addr,
+            to_email=addr,
+            subject=req.subject,
+            body=req.body,
+            body_text=req.body,
+            direction="outbound_admin",
+            read=True,
+            delivery=r,
+        )
+        await db.messages.insert_one(record.model_dump())
     await _record_analytics_event("admin_email_send", entity_type="site", count=sent)
     return {
         "ok": failed == 0,
@@ -10681,8 +10988,23 @@ async def startup():
         await db.event_reminders_sent.create_index([("email", 1), ("event_id", 1), ("kind", 1)], unique=True)
         await db.newsletter.create_index([("audience", 1), ("sent_at", -1)])
         await db.newsletter_auto_runs.create_index("week_key", unique=True)
+        await db.org_password_resets.create_index("token_hash", unique=True)
+        await db.org_password_resets.create_index([("slug", 1), ("created_at", -1)])
     except Exception as e:
         logger.warning("Index setup: %s", e)
+    # Activity-first policy migration (idempotent): retire the "Local businesses"
+    # directory category and tag those orgs as business hosts.
+    try:
+        await db.orgs.update_many(
+            {"category": {"$in": ["Local businesses", "Local business"]}},
+            {"$set": {"category": "Activity hosts", "org_type": "business_host"}},
+        )
+        await db.orgs.update_many(
+            {"org_type": {"$exists": False}},
+            {"$set": {"org_type": "community"}},
+        )
+    except Exception as e:
+        logger.warning("Org type migration: %s", e)
     await _seed_admin_user()
     # Durable bulk-import queue indexes + recovery. Sources are stored in
     # separate documents so jobs survive browser refreshes and process restarts.

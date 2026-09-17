@@ -4,12 +4,14 @@ import { useApp } from "@/context/AppContext";
 import { api, API } from "@/lib/api";
 import { Stat, CategoryBadge, formatDate, formatTime } from "@/components/Cards";
 import { localIso } from "@/lib/localTime";
+import { isBusinessHost } from "@/lib/orgPolicy";
 import {
     CalendarDays, Building2, Inbox, Users, Star, Check, X, Trash2, BarChart3, Mail,
     Send, Edit3, Eye, MessageSquare, Bell, Pencil, UploadCloud, FileText, Sparkles, RefreshCw, Newspaper, HandHeart,
     LogIn, MapPin, ShieldCheck, Archive, PauseCircle, UserPlus, Link2, Search, Globe,
 } from "lucide-react";
 import { toast } from "sonner";
+import DOMPurify from "dompurify";
 import { useNavigate } from "react-router-dom";
 import EventImageInput from "@/components/EventImageInput";
 import {
@@ -191,17 +193,13 @@ export default function Admin() {
     useEffect(() => {
         const onKeyDown = (event) => {
             if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+            // Never trigger approve/reject while the admin is typing in a field.
+            const el = event.target;
+            if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))) return;
             const key = event.key.toLowerCase();
             if (!["a", "r"].includes(key)) return;
-            const target = activeTarget || (
-                visiblePendingEvents[0]
-                    ? { kind: "event", id: visiblePendingEvents[0].id }
-                    : visiblePendingOrgs[0]
-                        ? { kind: "org", id: visiblePendingOrgs[0].slug }
-                        : visibleRequests[0]
-                            ? { kind: "request", id: visibleRequests[0].id }
-                            : null
-            );
+            // Only act on an explicitly selected queue card — no silent fallback to the first item.
+            const target = activeTarget;
             if (!target) return;
             event.preventDefault();
             if (target.kind === "event") {
@@ -214,7 +212,7 @@ export default function Admin() {
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [activeTarget, visiblePendingEvents, visiblePendingOrgs, visibleRequests]);
+    }, [activeTarget]);
 
     const approveEvent = async (id) => {
         await setEventStatus(id, "approved");
@@ -674,6 +672,12 @@ export default function Admin() {
                                     </label>
                                     <h3 className="font-display font-bold mt-2">{o.name}</h3>
                                     <p className="text-xs text-muted-foreground mt-1">{o.category}</p>
+                                    {isBusinessHost(o) && (
+                                        <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
+                                            Business activity host — approve only if it runs activities residents can
+                                            attend (not offers or promotions). Won't appear in the public directory.
+                                        </p>
+                                    )}
                                     <p className="text-sm mt-2 line-clamp-2">{o.short}</p>
                                     {duplicate && <p className="text-xs text-amber-700 dark:text-amber-400 mt-2">Possible duplicate: {duplicate.name}</p>}
                                     <div className="flex gap-2 mt-3 flex-wrap">
@@ -3906,12 +3910,13 @@ function AdminEmailCentre({ orgs, onChange }) {
     // Clear selection when switching tabs
     useEffect(() => { setSelected(new Set()); }, [tab]);
 
-    const inbox = msgs.filter((m) => m.direction !== "outbound_admin");
+    const inbox = msgs.filter((m) => m.direction !== "outbound_admin" && !m.archived);
+    const archivedMsgs = msgs.filter((m) => m.direction !== "outbound_admin" && m.archived);
     const sent  = msgs.filter((m) => m.direction === "outbound_admin");
     const unread = inbox.filter((m) => !m.read).length;
 
     const needle = query.trim().toLowerCase();
-    const visible = (tab === "inbox" ? inbox : sent).filter((m) => {
+    const visible = (tab === "inbox" ? inbox : tab === "archived" ? archivedMsgs : sent).filter((m) => {
         if (!needle) return true;
         const h = `${m.from_org_slug || ""} ${m.from_name || ""} ${m.from_email || ""} ${m.to_email || ""} ${m.subject || ""} ${m.body || ""}`.toLowerCase();
         return h.includes(needle);
@@ -3930,11 +3935,16 @@ function AdminEmailCentre({ orgs, onChange }) {
             if (action === "delete") {
                 setMsgs((prev) => prev.filter((x) => !selected.has(x.id)));
                 if (selected.has(expanded)) setExpanded(null);
+            } else if (action === "archive") {
+                setMsgs((prev) => prev.map((x) => selected.has(x.id) ? { ...x, archived: true, read: true } : x));
+            } else if (action === "unarchive") {
+                setMsgs((prev) => prev.map((x) => selected.has(x.id) ? { ...x, archived: false } : x));
             } else {
-                setMsgs((prev) => prev.map((x) => selected.has(x.id) ? { ...x, read: true } : x));
+                setMsgs((prev) => prev.map((x) => selected.has(x.id) ? { ...x, read: action === "read" } : x));
             }
             setSelected(new Set());
-            toast.success(`${action === "delete" ? "Deleted" : "Archived"} ${ids.length} message${ids.length === 1 ? "" : "s"}`);
+            const labels = { delete: "Deleted", archive: "Archived", unarchive: "Restored", read: "Marked read", unread: "Marked unread" };
+            toast.success(`${labels[action] || "Updated"} ${ids.length} message${ids.length === 1 ? "" : "s"}`);
             onChange?.();
         } catch (e) {
             toast.error(e?.response?.data?.detail || "Action failed");
@@ -4034,6 +4044,9 @@ function AdminEmailCentre({ orgs, onChange }) {
                     <button type="button" onClick={() => setTab("sent")} className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 ${tab === "sent" ? "bg-foreground text-background" : "bg-muted"}`}>
                         <Send className="h-3 w-3" /> Sent ({sent.length})
                     </button>
+                    <button type="button" onClick={() => setTab("archived")} className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 ${tab === "archived" ? "bg-foreground text-background" : "bg-muted"}`}>
+                        <Archive className="h-3 w-3" /> Archived ({archivedMsgs.length})
+                    </button>
                     <button type="button" onClick={() => setTab("compose")} className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 ${tab === "compose" ? "bg-foreground text-background" : "bg-primary text-primary-foreground"}`}>
                         <Edit3 className="h-3 w-3" /> Compose
                     </button>
@@ -4054,7 +4067,7 @@ function AdminEmailCentre({ orgs, onChange }) {
                         />
                         {visible.length === 0 ? (
                             <p className="text-sm text-muted-foreground py-6 text-center">
-                                {needle ? "No messages match your search." : tab === "inbox" ? "Inbox is empty." : "Nothing sent yet."}
+                                {needle ? "No messages match your search." : tab === "inbox" ? "Inbox is empty." : tab === "archived" ? "Nothing archived." : "Nothing sent yet."}
                             </p>
                         ) : (
                             <>
@@ -4071,10 +4084,27 @@ function AdminEmailCentre({ orgs, onChange }) {
                                         {selected.size > 0 ? `${selected.size} selected` : "Select all"}
                                     </label>
                                     {selected.size > 0 && (
-                                        <div className="flex items-center gap-1.5 ml-2">
-                                            <button type="button" disabled={bulkBusy} onClick={() => bulkAction("archive")} className="px-3 py-1 rounded-full bg-muted text-xs font-semibold disabled:opacity-60 flex items-center gap-1">
-                                                <Archive className="h-3 w-3" /> Archive
-                                            </button>
+                                        <div className="flex items-center gap-1.5 ml-2 flex-wrap">
+                                            {tab === "inbox" && (
+                                                <button type="button" disabled={bulkBusy} onClick={() => bulkAction("archive")} className="px-3 py-1 rounded-full bg-muted text-xs font-semibold disabled:opacity-60 flex items-center gap-1">
+                                                    <Archive className="h-3 w-3" /> Archive
+                                                </button>
+                                            )}
+                                            {tab === "archived" && (
+                                                <button type="button" disabled={bulkBusy} onClick={() => bulkAction("unarchive")} className="px-3 py-1 rounded-full bg-muted text-xs font-semibold disabled:opacity-60 flex items-center gap-1">
+                                                    <Inbox className="h-3 w-3" /> Move to inbox
+                                                </button>
+                                            )}
+                                            {tab !== "sent" && (
+                                                <>
+                                                    <button type="button" disabled={bulkBusy} onClick={() => bulkAction("read")} className="px-3 py-1 rounded-full bg-muted text-xs font-semibold disabled:opacity-60">
+                                                        Mark read
+                                                    </button>
+                                                    <button type="button" disabled={bulkBusy} onClick={() => bulkAction("unread")} className="px-3 py-1 rounded-full bg-muted text-xs font-semibold disabled:opacity-60">
+                                                        Mark unread
+                                                    </button>
+                                                </>
+                                            )}
                                             <button type="button" disabled={bulkBusy} onClick={() => bulkAction("delete")} className="px-3 py-1 rounded-full text-destructive border border-destructive/30 text-xs font-semibold disabled:opacity-60 flex items-center gap-1">
                                                 <Trash2 className="h-3 w-3" /> Delete
                                             </button>
@@ -4125,7 +4155,15 @@ function AdminEmailCentre({ orgs, onChange }) {
                                                         {m.in_reply_to && <div className="text-primary">↩ In reply to a notification</div>}
                                                         {m.delivery?.ok === false && <div className="text-destructive">Delivery failed: {m.delivery.error || "unknown"}</div>}
                                                     </div>
-                                                    <p className="text-sm whitespace-pre-wrap leading-relaxed">{m.body}</p>
+                                                    {m.body_html ? (
+                                                        <div
+                                                            className="text-sm leading-relaxed max-w-none overflow-x-auto [&_a]:text-primary [&_a]:underline"
+                                                            // eslint-disable-next-line react/no-danger
+                                                            dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(m.body_html, { USE_PROFILES: { html: true } }) }}
+                                                        />
+                                                    ) : (
+                                                        <p className="text-sm whitespace-pre-wrap leading-relaxed">{m.body}</p>
+                                                    )}
 
                                                     <div className="flex flex-wrap items-center gap-2 mt-4">
                                                         {m.direction !== "outbound_admin" && m.from_email && (

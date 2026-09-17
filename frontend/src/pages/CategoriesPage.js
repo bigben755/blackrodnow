@@ -57,7 +57,7 @@ const CATEGORY_DETAILS = {
     image:
       "https://images.unsplash.com/photo-1520607162513-77705c0f0d4a?w=1200&q=80",
     description:
-      "Local businesses, venues, services and community-facing organisations supporting Blackrod.",
+      "Activities hosted by local businesses and venues — listed for what they run, not what they sell.",
   },
   Community: {
     slug: "community",
@@ -176,7 +176,8 @@ function organisationMatchesCategory(org, category) {
     (categoryName === "community" && orgCategory === "community groups") ||
     (categoryName === "youth" && orgCategory === "youth groups") ||
     (categoryName === "faith" && orgCategory === "churches/faith groups") ||
-    (categoryName === "business" && orgCategory === "local businesses") ||
+    (categoryName === "business" &&
+      (orgCategory === "local businesses" || orgCategory === "activity hosts")) ||
     (categoryName === "health & wellbeing" &&
       orgCategory === "health & wellbeing");
 

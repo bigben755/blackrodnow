@@ -487,6 +487,11 @@ export default function OrgDashboard() {
             return;
         }
 
+        if (org?.org_type === "business_host") {
+            toast.error("Activity hosts can publish events, but not feed updates");
+            return;
+        }
+
         try {
             await addFeedPost({
                 orgSlug: selectedOrgSlug,
@@ -496,8 +501,8 @@ export default function OrgDashboard() {
             });
 
             toast.success("Update published to Community Updates");
-        } catch {
-            toast.error("Couldn't publish");
+        } catch (error) {
+            toast.error(error?.response?.data?.detail || "Couldn't publish");
         }
     };
 

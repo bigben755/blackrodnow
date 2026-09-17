@@ -961,6 +961,7 @@ def install_community_actions(*, app, api, db, public_url: str, admin_code: str)
             meta={"request_id": request_id, "method": method, "reason": reason},
             actor=str(admin.get("email") or admin.get("sub") or "admin"),
         )
+        doc.pop("_id", None)
         return {"ok": True, "verification": doc}
 
     @api.get("/claim-verifications/{token}/{decision}")

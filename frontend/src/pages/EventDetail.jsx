@@ -13,6 +13,7 @@ import PostNowDialog from "@/components/PostNowDialog";
 import { ReportButton } from "@/components/ReportButton";
 import { API, api } from "@/lib/api";
 import { resolveEventImage } from "@/lib/eventCategoryImage";
+import { isBusinessHost } from "@/lib/orgPolicy";
 import {
     CalendarDays,
     MapPin,
@@ -313,6 +314,8 @@ export default function EventDetail() {
             item.slug === event?.orgSlug
     );
 
+    const orgIsBusinessHost = isBusinessHost(org);
+
     useEffect(() => {
         if (!event?.id) return;
 
@@ -518,7 +521,14 @@ export default function EventDetail() {
                             {event.title}
                         </h1>
 
-                        {org && (
+                        {org && orgIsBusinessHost && (
+                            <span className="inline-flex items-center gap-2 mt-3 text-sm font-semibold text-muted-foreground">
+                                <Building2 className="h-4 w-4" />
+                                Hosted by {org.name}
+                            </span>
+                        )}
+
+                        {org && !orgIsBusinessHost && (
                             <Link
                                 to={`/organisations/${org.slug}`}
                                 className="inline-flex items-center gap-2 mt-3 text-sm font-semibold text-primary hover:underline"
@@ -959,12 +969,14 @@ export default function EventDetail() {
                                 </h2>
                             </div>
 
-                            <Link
-                                to={`/organisations/${org.slug}`}
-                                className="hidden sm:inline-flex text-sm font-semibold text-primary"
-                            >
-                                View organisation →
-                            </Link>
+                            {!orgIsBusinessHost && (
+                                <Link
+                                    to={`/organisations/${org.slug}`}
+                                    className="hidden sm:inline-flex text-sm font-semibold text-primary"
+                                >
+                                    View organisation →
+                                </Link>
+                            )}
                         </div>
 
                         <div className="mt-5 grid sm:grid-cols-2 gap-4">

@@ -1021,6 +1021,14 @@ function Navbar() {
                             />
                         </label>
 
+                        <Link
+                            to={`/organisation/reset-password${orgSlugInput ? `?slug=${orgSlugInput}` : ""}`}
+                            onClick={() => setOrgLoginOpen(false)}
+                            className="inline-block text-xs font-semibold text-primary hover:underline"
+                        >
+                            Forgot password?
+                        </Link>
+
                         <div className="rounded-2xl bg-muted/40 p-3 text-xs text-muted-foreground">
                             Are you an organisation member with an invitation?
                             Use the member login instead.
@@ -1262,6 +1270,15 @@ function Footer({ onAdminLoginOpen }) {
                                 className="hover:text-foreground transition"
                             >
                                 Help & FAQs
+                            </Link>
+                        </li>
+
+                        <li>
+                            <Link
+                                to="/listing-policy"
+                                className="hover:text-foreground transition"
+                            >
+                                Who gets listed
                             </Link>
                         </li>
 

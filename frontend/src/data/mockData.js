@@ -21,7 +21,7 @@ export const CATEGORIES = [
 export const ORG_TYPES = [
     "Clubs",
     "Schools",
-    "Local businesses",
+    "Activity hosts",
     "Sports",
     "Community groups",
     "Youth groups",
@@ -699,8 +699,9 @@ export const ORGANISATIONS = [
     {
         slug: "douglas-valley-golf-club",
         name: "Douglas Valley Golf Club",
-        category: "Local businesses",
-        tags: ["Sport", "Business"],
+        category: "Activity hosts",
+        org_type: "business_host",
+        tags: ["Sport"],
         short: "Active Blackrod golf venue on the Blackrod by-pass.",
         about: "Active golf venue serving Blackrod and the wider area.",
         does: "Golf — play, lessons, membership.",

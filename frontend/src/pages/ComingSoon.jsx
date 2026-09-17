@@ -525,7 +525,7 @@ export default function ComingSoon() {
                                 <option>Health &amp; wellbeing</option>
                                 <option>Charities &amp; social</option>
                                 <option>Venues &amp; spaces</option>
-                                <option>Local business</option>
+                                <option>Activity hosts</option>
                                 <option>Other</option>
                             </select>
                         </label>
@@ -692,6 +692,13 @@ export default function ComingSoon() {
                             className="mt-1 w-full px-3 py-2 rounded-2xl border border-border bg-background"
                         />
                     </label>
+                    <Link
+                        to={`/organisation/reset-password${orgSlug ? `?slug=${orgSlug}` : ""}`}
+                        className="mt-2 inline-block text-xs font-semibold text-primary hover:underline"
+                        onClick={() => setOrgOpen(false)}
+                    >
+                        Forgot password?
+                    </Link>
                     <DialogFooter>
                         <Link
                             to="/organisation/member/redeem"

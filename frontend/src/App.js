@@ -35,6 +35,8 @@ import Privacy from "@/pages/Privacy";
 import Terms from "@/pages/Terms";
 import Preferences from "@/pages/Preferences";
 import Unsubscribe from "@/pages/Unsubscribe";
+import ListingPolicy from "@/pages/ListingPolicy";
+import OrgPasswordReset from "@/pages/OrgPasswordReset";
 import OrgProfileEdit from "@/pages/OrgProfileEdit";
 import Impact from "@/pages/Impact";
 import EventEdit from "@/pages/EventEdit";
@@ -148,6 +150,21 @@ function ComingSoonGate({ children }) {
         activeOrgSlug,
     } = useApp();
 
+    const location = useLocation();
+
+    // Auth and email-link destinations must work even in coming-soon mode.
+    const ALLOWLISTED_PREFIXES = [
+        "/organisation/reset-password",
+        "/organisation/member",
+        "/member/redeem",
+        "/member/login",
+        "/unsubscribe",
+        "/preferences",
+    ];
+    const allowlisted = ALLOWLISTED_PREFIXES.some((p) =>
+        location.pathname.startsWith(p)
+    );
+
     const bypassEnv =
         String(
             process.env.REACT_APP_COMING_SOON_BYPASS || ""
@@ -177,7 +194,8 @@ function ComingSoonGate({ children }) {
     if (
         siteSettings?.coming_soon &&
         !authed &&
-        !bypassEnv
+        !bypassEnv &&
+        !allowlisted
     ) {
         return <ComingSoon />;
     }
@@ -375,6 +393,16 @@ export default function App() {
                             <Route
                                 path="/terms"
                                 element={<Terms />}
+                            />
+
+                            <Route
+                                path="/listing-policy"
+                                element={<ListingPolicy />}
+                            />
+
+                            <Route
+                                path="/organisation/reset-password"
+                                element={<OrgPasswordReset />}
                             />
 
                             <Route

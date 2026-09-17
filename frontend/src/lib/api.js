@@ -451,6 +451,32 @@ export const api = {
             )
             .then((r) => r.data),
 
+    requestOrgPasswordReset: (slug) =>
+        client
+            .post(
+                `/organisations/${slug}/password/reset-request`,
+                {}
+            )
+            .then((r) => r.data),
+
+    validateOrgPasswordReset: (token) =>
+        client
+            .get(
+                "/organisations/password-reset/validate",
+                {
+                    params: { token },
+                }
+            )
+            .then((r) => r.data),
+
+    confirmOrgPasswordReset: (data) =>
+        client
+            .post(
+                "/organisations/password-reset/confirm",
+                data
+            )
+            .then((r) => r.data),
+
     adminResetOrgPassword: (slug, data) =>
         client
             .post(

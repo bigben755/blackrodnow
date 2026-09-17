@@ -6,6 +6,7 @@ import { CategoryBadge, formatDate, formatTime, VolunteerCard, FeedCard } from "
 import OrgAvatar from "@/components/OrgAvatar";
 import { ReportButton } from "@/components/ReportButton";
 import { api } from "@/lib/api";
+import { isBusinessHost, hostHasUpcomingActivity } from "@/lib/orgPolicy";
 import {
     MapPin,
     Mail,
@@ -105,14 +106,33 @@ export default function OrganisationDetail() {
     }
 
     const isFollowing = follows.orgs.includes(org.slug);
+    const businessHost = isBusinessHost(org);
+    const hostVisible = !businessHost || hostHasUpcomingActivity(org, events);
     const orgEvents = eventsByOrg(events, org.slug);
-    const orgFeed = feed.filter((p) => p.orgSlug === org.slug);
+    const orgFeed = businessHost ? [] : feed.filter((p) => p.orgSlug === org.slug);
     const orgVols = volunteerOpps.filter((v) => v.orgSlug === org.slug);
 
     const handleFollow = async () => {
         const nowFollowing = await toggleFollowOrg(org.slug);
         toast.success(nowFollowing ? `Now following ${org.name}` : `Unfollowed ${org.name}`);
     };
+
+    // Activity hosts are only visible while they have upcoming activities.
+    if (!hostVisible) {
+        return (
+            <div className="max-w-3xl mx-auto py-24 px-6 text-center">
+                <h1 className="font-display font-bold text-3xl">{org.name}</h1>
+                <p className="mt-4 text-muted-foreground">
+                    This activity host has no upcoming activities listed, so their page is currently
+                    hidden. Blackrod Now lists businesses for the activities they run — not as a
+                    business directory.
+                </p>
+                <Link to="/events" className="mt-6 inline-flex text-primary font-semibold">
+                    Browse what's on
+                </Link>
+            </div>
+        );
+    }
 
     const submitClaim = async (e) => {
         e.preventDefault();
@@ -200,6 +220,15 @@ export default function OrganisationDetail() {
                                 {org.name}
                             </h1>
                             <p className="text-sm text-muted-foreground mt-2 max-w-2xl">{org.short}</p>
+                            {businessHost && (
+                                <p className="mt-2 max-w-2xl text-xs text-muted-foreground">
+                                    Listed as an <strong>activity host</strong> — shown for the activities it
+                                    runs, not as a business promotion.{" "}
+                                    <Link to="/listing-policy" className="text-primary font-semibold hover:underline">
+                                        Who gets listed
+                                    </Link>
+                                </p>
+                            )}
                             <div className="flex flex-wrap gap-1.5 mt-3">
                                 {org.tags?.map((t) => (
                                     <span key={t} className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted">
@@ -208,6 +237,7 @@ export default function OrganisationDetail() {
                                 ))}
                             </div>
                         </div>
+                        {!businessHost && (
                         <button
                             data-testid="org-follow"
                             onClick={handleFollow}
@@ -228,6 +258,7 @@ export default function OrganisationDetail() {
                                 </>
                             )}
                         </button>
+                        )}
                         <ReportButton kind="org" targetId={org.slug} className="ml-2" />
                         <div className="flex flex-wrap gap-2">
                             <button
@@ -251,17 +282,21 @@ export default function OrganisationDetail() {
                 {/* Body */}
                 <div className="grid lg:grid-cols-3 gap-6 mt-8">
                     <div className="lg:col-span-2 space-y-6">
-                        <Section title="About">
-                            <p className="text-foreground/90 leading-relaxed">{org.about}</p>
-                        </Section>
-                        <div className="grid sm:grid-cols-2 gap-4">
-                            <Section title="What we do">
-                                <p className="text-sm text-muted-foreground">{org.does}</p>
-                            </Section>
-                            <Section title="Who it's for">
-                                <p className="text-sm text-muted-foreground">{org.forWho}</p>
-                            </Section>
-                        </div>
+                        {!businessHost && (
+                            <>
+                                <Section title="About">
+                                    <p className="text-foreground/90 leading-relaxed">{org.about}</p>
+                                </Section>
+                                <div className="grid sm:grid-cols-2 gap-4">
+                                    <Section title="What we do">
+                                        <p className="text-sm text-muted-foreground">{org.does}</p>
+                                    </Section>
+                                    <Section title="Who it's for">
+                                        <p className="text-sm text-muted-foreground">{org.forWho}</p>
+                                    </Section>
+                                </div>
+                            </>
+                        )}
 
                         {orgEvents.length > 0 && (
                             <Section title="Upcoming events">
@@ -310,7 +345,7 @@ export default function OrganisationDetail() {
                             </Section>
                         )}
 
-                        {org.documents?.length > 0 && (
+                        {!businessHost && org.documents?.length > 0 && (
                             <Section title="Documents">
                                 <ul className="space-y-2">
                                     {org.documents.map((d) => (
@@ -328,7 +363,7 @@ export default function OrganisationDetail() {
                             </Section>
                         )}
 
-                        {org.gallery?.length > 0 && (
+                        {!businessHost && org.gallery?.length > 0 && (
                             <Section title="Gallery">
                                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                                     {org.gallery.map((g, i) => (
@@ -369,6 +404,7 @@ export default function OrganisationDetail() {
                             )}
                         </Section>
 
+                        {!businessHost && (
                         <Section title="Social">
                             <div className="flex gap-2">
                                 {org.socials?.facebook && (
@@ -396,6 +432,7 @@ export default function OrganisationDetail() {
                                 <ImageIcon className="h-3.5 w-3.5" /> Latest social posts coming soon.
                             </div>
                         </Section>
+                        )}
                     </aside>
                 </div>
             </div>
