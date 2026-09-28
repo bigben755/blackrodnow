@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import html
 import os
+import re
 import secrets
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -653,7 +654,7 @@ def install_community_actions(*, app, api, db, public_url: str, admin_code: str)
         attachments: list[Dict[str, Any]] = []
         if content_type.startswith("multipart/form-data"):
             form = await request.form()
-            for key in ("to_mode", "org_slugs", "to_email", "subject", "body", "from_email", "from_name", "reply_to", "parent_message_id"):
+            for key in ("to_mode", "org_slugs", "to_email", "to_emails", "subject", "body", "from_email", "from_name", "reply_to", "parent_message_id"):
                 values[key] = str(form.get(key) or "").strip()
             for upload in [item for item in form.getlist("attachments") if getattr(item, "filename", None)]:
                 raw = await upload.read()
@@ -691,6 +692,18 @@ def install_community_actions(*, app, api, db, public_url: str, admin_code: str)
             if not direct_email or "@" not in direct_email:
                 raise HTTPException(400, "A valid recipient email is required")
             recipients.append({"slug": "", "name": direct_email, "email": direct_email})
+        elif mode == "list":
+            raw = str(values.get("to_emails") or "")
+            seen = set()
+            for chunk in re.split(r"[,;\n]+", raw):
+                addr = chunk.strip()
+                low = addr.lower()
+                if not low or "@" not in low or low in seen:
+                    continue
+                seen.add(low)
+                recipients.append({"slug": "", "name": addr, "email": low})
+            if not recipients:
+                raise HTTPException(400, "The selected list has no valid email addresses")
         else:
             if mode == "all":
                 org_docs = await db.orgs.find({"status": {"$ne": "rejected"}}, {"_id": 0}).to_list(5000)

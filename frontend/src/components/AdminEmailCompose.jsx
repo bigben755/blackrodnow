@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { Mail, Eye, Send, Loader2, Users, AlertTriangle, CheckCircle2, Paperclip, X } from "lucide-react";
+import { Mail, Eye, Send, Loader2, Users, AlertTriangle, CheckCircle2, Paperclip, X, Save, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription,
@@ -31,6 +31,24 @@ export default function AdminEmailCompose() {
     const [sending, setSending] = useState(false);
     const [lastResult, setLastResult] = useState(null);
 
+    const [lists, setLists] = useState([]);
+    const [savingList, setSavingList] = useState(false);
+    const [newListName, setNewListName] = useState("");
+    const [showSaveList, setShowSaveList] = useState(false);
+
+    const loadLists = async () => {
+        try {
+            const r = await api.adminEmailLists();
+            setLists(r.lists || []);
+        } catch {
+            /* non-fatal */
+        }
+    };
+
+    useEffect(() => {
+        loadLists();
+    }, []);
+
     useEffect(() => {
         (async () => {
             try {
@@ -54,6 +72,64 @@ export default function AdminEmailCompose() {
     const invalidBits = recipientBits.filter((r) => !emailRe.test(r));
 
     const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+
+    const loadListIntoTo = (list) => {
+        const existing = form.to
+            .split(/[,;\n]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const seen = new Set(existing.map((s) => s.toLowerCase()));
+        const added = [];
+        (list.emails || []).forEach((email) => {
+            const low = String(email).trim().toLowerCase();
+            if (low && !seen.has(low)) {
+                seen.add(low);
+                added.push(email);
+            }
+        });
+        const merged = [...existing, ...added];
+        setForm((f) => ({ ...f, to: merged.join(", ") }));
+        toast.success(
+            added.length
+                ? `Added ${added.length} from “${list.name}”${added.length !== (list.emails || []).length ? ` (${(list.emails || []).length - added.length} already in list)` : ""}`
+                : `All of “${list.name}” already added`
+        );
+    };
+
+    const saveCurrentAsList = async () => {
+        const name = newListName.trim();
+        if (!name) {
+            toast.error("Give the list a name");
+            return;
+        }
+        if (!recipientBits.length) {
+            toast.error("Add some recipients first");
+            return;
+        }
+        setSavingList(true);
+        try {
+            const r = await api.adminEmailListSave({ name, emails: recipientBits });
+            toast.success(`Saved “${r.list.name}” (${r.list.count} contacts)`);
+            setNewListName("");
+            setShowSaveList(false);
+            loadLists();
+        } catch (e) {
+            toast.error(e?.response?.data?.detail || "Couldn't save list");
+        } finally {
+            setSavingList(false);
+        }
+    };
+
+    const deleteList = async (list) => {
+        if (!window.confirm(`Delete the saved list “${list.name}”? This won't affect any emails already sent.`)) return;
+        try {
+            await api.adminEmailListDelete(list.id);
+            toast.success(`Deleted “${list.name}”`);
+            loadLists();
+        } catch (e) {
+            toast.error(e?.response?.data?.detail || "Couldn't delete list");
+        }
+    };
 
     const buildPayload = () => {
         const payload = new FormData();
@@ -168,6 +244,80 @@ export default function AdminEmailCompose() {
                             className={inp}
                         />
                     </label>
+                </div>
+
+                <div className="rounded-2xl border border-border bg-background/60 p-3" data-testid="email-lists-panel">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground inline-flex items-center gap-1">
+                            <Users className="h-3 w-3" /> Saved distribution lists
+                        </span>
+                        <button
+                            type="button"
+                            data-testid="email-list-save-toggle"
+                            onClick={() => setShowSaveList((v) => !v)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
+                        >
+                            <Save className="h-3 w-3" /> Save current recipients
+                        </button>
+                    </div>
+
+                    {lists.length === 0 ? (
+                        <p className="mt-2 text-[11px] text-muted-foreground">
+                            No saved lists yet. Type recipients in the box below, then “Save current recipients”.
+                        </p>
+                    ) : (
+                        <div className="mt-2 flex flex-wrap gap-2" data-testid="email-lists-chips">
+                            {lists.map((list) => (
+                                <span
+                                    key={list.id}
+                                    className="inline-flex items-center gap-1 rounded-full border border-border bg-surface pl-1"
+                                >
+                                    <button
+                                        type="button"
+                                        data-testid={`email-list-load-${list.id}`}
+                                        onClick={() => loadListIntoTo(list)}
+                                        title={`Add all ${list.count} recipients to the To field`}
+                                        className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold hover:bg-primary/10 transition"
+                                    >
+                                        <Plus className="h-3 w-3 text-primary" />
+                                        {list.name}
+                                        <span className="text-[10px] text-muted-foreground">({list.count})</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        data-testid={`email-list-delete-${list.id}`}
+                                        onClick={() => deleteList(list)}
+                                        aria-label={`Delete ${list.name}`}
+                                        className="mr-1 inline-flex h-5 w-5 items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition"
+                                    >
+                                        <Trash2 className="h-3 w-3" />
+                                    </button>
+                                </span>
+                            ))}
+                        </div>
+                    )}
+
+                    {showSaveList && (
+                        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+                            <input
+                                data-testid="email-list-name-input"
+                                value={newListName}
+                                onChange={(e) => setNewListName(e.target.value)}
+                                placeholder="List name (e.g. Horwich South & Blackrod CA)"
+                                className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
+                            />
+                            <button
+                                type="button"
+                                data-testid="email-list-save-btn"
+                                onClick={saveCurrentAsList}
+                                disabled={savingList || !newListName.trim() || !recipientBits.length}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-primary text-primary-foreground text-xs font-semibold disabled:opacity-60"
+                            >
+                                {savingList ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                                Save list ({validCount})
+                            </button>
+                        </div>
+                    )}
                 </div>
 
                 <label className="block">

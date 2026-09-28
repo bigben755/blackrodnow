@@ -1700,6 +1700,21 @@ export const api = {
             )
             .then((r) => r.data),
 
+    adminEmailLists: () =>
+        client
+            .get("/admin/email/lists")
+            .then((r) => r.data),
+
+    adminEmailListSave: (data) =>
+        client
+            .post("/admin/email/lists", data)
+            .then((r) => r.data),
+
+    adminEmailListDelete: (id) =>
+        client
+            .delete(`/admin/email/lists/${id}`)
+            .then((r) => r.data),
+
     // ─────────────────────────────────────────────────────────
     // Share pack
     // ─────────────────────────────────────────────────────────

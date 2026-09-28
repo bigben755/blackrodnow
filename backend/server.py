@@ -1835,7 +1835,7 @@ async def admin_reset_member_invite(
         summary=f"Reset invitation token for {invite.get('email')}",
         meta={"invite_id": invite_id},
     )
-    return {"ok": True, "invite_id": invite_id, "token": new_token}
+    return {"ok": True, "invite_id": invite_id, "token": new_token_value}
 
 
 @api.get("/admin/member-invites")
@@ -3422,9 +3422,19 @@ async def calendar_feed(
         q["category"] = {"$in": cats}
 
     events = await db.events.find(q, {"_id": 0}).sort("start", 1).to_list(2000)
+    # Expand recurring events into virtual instances so weekly/monthly clubs
+    # appear on every occurrence in the subscribed calendar (mirrors GET /api/events).
+    expanded: List[Dict[str, Any]] = []
+    for e in events:
+        try:
+            expanded.extend(_expand_recurring_event(e))
+        except Exception:
+            expanded.append(e)
+    events = expanded
     if upcoming_only:
         nowi = now_iso()
         events = [e for e in events if (e.get("end") or e.get("start") or "") >= nowi]
+    events.sort(key=lambda e: e.get("start") or "")
 
     # Calendar name reflects the applied filter
     name_parts = ["Blackrod Now"]
@@ -9722,6 +9732,19 @@ def _event_ends_after(event: dict, point: datetime) -> bool:
         return False
 
 
+def _expand_events_for_digest(rows: List[dict]) -> List[dict]:
+    """Fan recurring events out into virtual instances (same logic as GET /api/events)
+    so the digest sees the actual upcoming occurrences, not the original (often past)
+    stored start/end."""
+    out: List[dict] = []
+    for event in rows:
+        try:
+            out.extend(_expand_recurring_event(event))
+        except Exception:
+            out.append(event)
+    return out
+
+
 async def _digest_event_sections(sub: dict, now_local: Optional[datetime] = None) -> Dict[str, Any]:
     now_local = now_local or datetime.now(NEWSLETTER_TIMEZONE)
     window = _digest_window(now_local)
@@ -9734,23 +9757,21 @@ async def _digest_event_sections(sub: dict, now_local: Optional[datetime] = None
     if ors:
         q["$or"] = ors
 
-    events = await db.events.find(q, {"_id": 0}).to_list(300)
-    events = [
-        event for event in events
-        if _event_ends_after(event, now_local)
-        and (_event_moment(event) or now_local) <= window["next_week_end"]
-    ]
-    events.sort(key=lambda event: event.get("start", ""))
-
-    personalised = bool(ors)
-    if personalised and not events:
-        events = await db.events.find({"status": "approved"}, {"_id": 0}).to_list(300)
-        events = [
-            event for event in events
+    def _select(rows: List[dict]) -> List[dict]:
+        expanded = _expand_events_for_digest(rows)
+        selected = [
+            event for event in expanded
             if _event_ends_after(event, now_local)
             and (_event_moment(event) or now_local) <= window["next_week_end"]
         ]
-        events.sort(key=lambda event: event.get("start", ""))
+        selected.sort(key=lambda event: event.get("start", ""))
+        return selected
+
+    events = _select(await db.events.find(q, {"_id": 0}).to_list(300))
+
+    personalised = bool(ors)
+    if personalised and not events:
+        events = _select(await db.events.find({"status": "approved"}, {"_id": 0}).to_list(300))
         personalised = False
 
     weekend: List[dict] = []
@@ -9767,12 +9788,15 @@ async def _digest_event_sections(sub: dict, now_local: Optional[datetime] = None
     saved_ids = list(dict.fromkeys(sub.get("saved_events") or []))
     saved: List[dict] = []
     if saved_ids:
+        base_ids = list(dict.fromkeys(sid.split("__", 1)[0] for sid in saved_ids))
+        saved_id_set = set(saved_ids)
         saved_rows = await db.events.find(
-            {"id": {"$in": saved_ids}, "status": "approved"}, {"_id": 0}
+            {"id": {"$in": base_ids}, "status": "approved"}, {"_id": 0}
         ).to_list(100)
         saved = [
-            event for event in saved_rows
-            if _event_ends_after(event, now_local)
+            event for event in _expand_events_for_digest(saved_rows)
+            if event.get("id") in saved_id_set
+            and _event_ends_after(event, now_local)
             and (_event_moment(event) or now_local) <= window["next_week_end"]
         ]
         saved.sort(key=lambda event: event.get("start", ""))
@@ -10558,6 +10582,118 @@ async def admin_email_send(request: Request):
     }
 
 
+# ─────────── Saved email lists (admin distribution groups) ───────────
+class EmailListReq(BaseModel):
+    name: str
+    description: Optional[str] = ""
+    emails: List[str] = Field(default_factory=list)
+
+
+def _email_list_public(doc: dict) -> dict:
+    emails = doc.get("emails") or []
+    return {
+        "id": doc.get("id"),
+        "name": doc.get("name"),
+        "description": doc.get("description") or "",
+        "emails": emails,
+        "count": len(emails),
+        "created_at": doc.get("created_at"),
+        "updated_at": doc.get("updated_at"),
+    }
+
+
+@api.get("/admin/email/lists")
+async def admin_email_lists(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    _require_admin_from_request(request, authorization, admin_code)
+    docs = await db.email_lists.find({}, {"_id": 0}).sort("name", 1).to_list(200)
+    return {"lists": [_email_list_public(d) for d in docs]}
+
+
+@api.post("/admin/email/lists")
+async def admin_email_list_save(
+    req: EmailListReq,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    _require_admin_from_request(request, authorization, admin_code)
+    name = (req.name or "").strip()
+    if not name:
+        raise HTTPException(400, "List name is required")
+    valid, invalid = _parse_recipients("\n".join(req.emails or []))
+    now = now_iso()
+    existing = await db.email_lists.find_one({"name_lower": name.lower()}, {"_id": 0})
+    if existing:
+        await db.email_lists.update_one(
+            {"id": existing["id"]},
+            {"$set": {"name": name, "description": (req.description or "").strip(), "emails": valid, "updated_at": now}},
+        )
+        doc = await db.email_lists.find_one({"id": existing["id"]}, {"_id": 0})
+    else:
+        doc = {
+            "id": new_id(),
+            "name": name,
+            "name_lower": name.lower(),
+            "description": (req.description or "").strip(),
+            "emails": valid,
+            "created_at": now,
+            "updated_at": now,
+        }
+        await db.email_lists.insert_one({**doc})
+    return {"ok": True, "list": _email_list_public(doc), "invalid": invalid}
+
+
+@api.delete("/admin/email/lists/{list_id}")
+async def admin_email_list_delete(
+    list_id: str,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    _require_admin_from_request(request, authorization, admin_code)
+    res = await db.email_lists.delete_one({"id": list_id})
+    if not res.deleted_count:
+        raise HTTPException(404, "List not found")
+    return {"ok": True}
+
+
+async def _seed_email_lists() -> None:
+    """Idempotently seed admin distribution lists from data/email_lists_seed.json.
+    Only creates a list when one with the same name doesn't already exist, so it
+    never overwrites edits the admin has made in the UI."""
+    path = os.path.join(os.path.dirname(__file__), "data", "email_lists_seed.json")
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            seeds = json.load(f)
+    except Exception as e:
+        logger.warning("email list seed read failed: %s", e)
+        return
+    for seed in seeds or []:
+        name = (seed.get("name") or "").strip()
+        if not name:
+            continue
+        if await db.email_lists.find_one({"name_lower": name.lower()}):
+            continue
+        valid, _ = _parse_recipients("\n".join(seed.get("emails") or []))
+        now = now_iso()
+        await db.email_lists.insert_one({
+            "id": new_id(),
+            "name": name,
+            "name_lower": name.lower(),
+            "description": (seed.get("description") or "").strip(),
+            "emails": valid,
+            "created_at": now,
+            "updated_at": now,
+        })
+        logger.info("Seeded email list '%s' (%s contacts)", name, len(valid))
+
+
 # ─────────── Startup ───────────
 
 # ─────────── Reminder emails for saved events ───────────
@@ -11006,6 +11142,12 @@ async def startup():
     except Exception as e:
         logger.warning("Org type migration: %s", e)
     await _seed_admin_user()
+    try:
+        await db.email_lists.create_index("id", unique=True)
+        await db.email_lists.create_index("name_lower", unique=True)
+        await _seed_email_lists()
+    except Exception as e:
+        logger.warning("Email list seed/index setup: %s", e)
     # Durable bulk-import queue indexes + recovery. Sources are stored in
     # separate documents so jobs survive browser refreshes and process restarts.
     try:

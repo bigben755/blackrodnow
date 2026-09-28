@@ -78,6 +78,8 @@ export default function AdminCommunications({ initialOrgSlug = "", initialMode =
     const [recipientMode, setRecipientMode] = React.useState("single");
     const [selectedOrgSlug, setSelectedOrgSlug] = React.useState("");
     const [directEmail, setDirectEmail] = React.useState("");
+    const [lists, setLists] = React.useState([]);
+    const [selectedListId, setSelectedListId] = React.useState("");
     const [parentMessageId, setParentMessageId] = React.useState("");
     const [form, setForm] = React.useState({
         from_email: "",
@@ -98,6 +100,7 @@ export default function AdminCommunications({ initialOrgSlug = "", initialMode =
             setMessages(Array.isArray(messageRows) ? messageRows : []);
             setSenders(senderData?.senders || []);
             setDefaultSender(senderData?.default || "");
+            api.adminEmailLists().then((r) => setLists(r?.lists || [])).catch(() => {});
             setForm((current) => ({
                 ...current,
                 from_email: current.from_email || senderData?.default || senderData?.senders?.[0] || "",
@@ -131,14 +134,22 @@ export default function AdminCommunications({ initialOrgSlug = "", initialMode =
         [contacts]
     );
 
+    const selectedList = React.useMemo(
+        () => lists.find((item) => item.id === selectedListId) || null,
+        [lists, selectedListId]
+    );
+
     const recipientEmails = React.useMemo(() => {
         if (recipientMode === "all") {
             return [...new Set(contacts.map((item) => item.email).filter(Boolean))];
         }
+        if (recipientMode === "list") {
+            return [...new Set((selectedList?.emails || []).filter(Boolean))];
+        }
         if (recipientMode === "direct") return directEmail ? [directEmail] : [];
         const email = contactBySlug[selectedOrgSlug]?.email;
         return email ? [email] : [];
-    }, [contactBySlug, contacts, directEmail, recipientMode, selectedOrgSlug]);
+    }, [contactBySlug, contacts, directEmail, recipientMode, selectedOrgSlug, selectedList]);
 
     const visibleMessages = React.useMemo(() => {
         const needle = query.trim().toLowerCase();
@@ -234,9 +245,10 @@ export default function AdminCommunications({ initialOrgSlug = "", initialMode =
 
     const communityPayload = () => {
         const payload = new FormData();
-        payload.append("to_mode", recipientMode === "all" ? "all" : recipientMode === "direct" ? "email" : "orgs");
+        payload.append("to_mode", recipientMode === "all" ? "all" : recipientMode === "direct" ? "email" : recipientMode === "list" ? "list" : "orgs");
         payload.append("org_slugs", recipientMode === "single" ? selectedOrgSlug : "");
         payload.append("to_email", recipientMode === "direct" ? directEmail : "");
+        payload.append("to_emails", recipientMode === "list" ? recipientEmails.join(",") : "");
         payload.append("subject", form.subject.trim());
         payload.append("body", form.body.trim());
         payload.append("from_email", form.from_email || defaultSender);
@@ -274,6 +286,8 @@ export default function AdminCommunications({ initialOrgSlug = "", initialMode =
         if (!recipientEmails.length) return toast.error("No valid recipient email is available");
         const who = recipientMode === "all"
             ? `${recipientEmails.length} organisation email address${recipientEmails.length === 1 ? "" : "es"}`
+            : recipientMode === "list"
+            ? `${recipientEmails.length} recipient${recipientEmails.length === 1 ? "" : "s"} in “${selectedList?.name || "list"}”`
             : recipientEmails[0];
         if (!window.confirm(`Send “${form.subject.trim()}” to ${who}?`)) return;
 
@@ -375,12 +389,24 @@ export default function AdminCommunications({ initialOrgSlug = "", initialMode =
                         <div className="grid lg:grid-cols-3 gap-3">
                             <label className="block">
                                 <span className="text-xs font-bold">Recipient</span>
-                                <select value={recipientMode} onChange={(e) => { setRecipientMode(e.target.value); setParentMessageId(""); }} className={`${inp} mt-1`}>
+                                <select value={recipientMode} onChange={(e) => { setRecipientMode(e.target.value); setParentMessageId(""); }} className={`${inp} mt-1`} data-testid="comm-recipient-mode">
                                     <option value="single">One organisation</option>
                                     <option value="all">All organisations</option>
+                                    <option value="list">Saved distribution list</option>
                                     <option value="direct">Direct email / reply</option>
                                 </select>
                             </label>
+                            {recipientMode === "list" && (
+                                <label className="block lg:col-span-2">
+                                    <span className="text-xs font-bold">Distribution list</span>
+                                    <select value={selectedListId} onChange={(e) => setSelectedListId(e.target.value)} className={`${inp} mt-1`} data-testid="comm-list-select">
+                                        <option value="">Choose a saved list</option>
+                                        {lists.map((list) => (
+                                            <option key={list.id} value={list.id}>{list.name} ({list.count})</option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
                             {recipientMode === "single" && (
                                 <label className="block lg:col-span-2">
                                     <span className="text-xs font-bold">Organisation</span>
@@ -395,6 +421,11 @@ export default function AdminCommunications({ initialOrgSlug = "", initialMode =
                             {recipientMode === "all" && (
                                 <div className="lg:col-span-2 rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm">
                                     <strong>{recipientEmails.length}</strong> unique organisation email addresses will receive separate messages. {missingEmailCount > 0 && <span className="text-amber-700">{missingEmailCount} organisations have no usable email and will be skipped.</span>}
+                                </div>
+                            )}
+                            {recipientMode === "list" && selectedList && (
+                                <div className="lg:col-span-3 rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm" data-testid="comm-list-summary">
+                                    <strong>{recipientEmails.length}</strong> recipient{recipientEmails.length === 1 ? "" : "s"} in <strong>“{selectedList.name}”</strong> will each receive their own copy.
                                 </div>
                             )}
                             {recipientMode === "direct" && (
