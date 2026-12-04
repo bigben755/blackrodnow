@@ -9491,11 +9491,32 @@ async def _digest_event_sections(sub: dict, now_local: Optional[datetime] = None
     }
 
 
-async def _updates_for_sub(sub: dict) -> List[dict]:
+async def _updates_for_sub(sub: dict, *, now: Optional[datetime] = None) -> List[dict]:
+    # This lookback is newsletter-only: older posts stay in the public archive.
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=14)
     q: Dict[str, Any] = {}
     if sub.get("followed_orgs"):
         q["orgSlug"] = {"$in": sub["followed_orgs"]}
-    return await db.feed.find(q, {"_id": 0}).sort("time", -1).to_list(20)
+
+    recent = []
+    async for update in db.feed.find(q, {"_id": 0}):
+        raw_time = update.get("time")
+        try:
+            posted_at = raw_time if isinstance(raw_time, datetime) else datetime.fromisoformat(
+                str(raw_time).replace("Z", "+00:00")
+            )
+        except ValueError:
+            continue
+        if posted_at.tzinfo is None:
+            # Legacy timestamps without an offset were written as UTC.
+            posted_at = posted_at.replace(tzinfo=timezone.utc)
+        if cutoff <= posted_at <= now:
+            recent.append((posted_at, update))
+
+    # Sort actual instants before limiting, not timestamp strings with mixed offsets.
+    recent.sort(key=lambda item: item[0], reverse=True)
+    return [update for _, update in recent[:20]]
 
 
 def _render_digest(
