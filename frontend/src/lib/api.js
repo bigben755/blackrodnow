@@ -695,6 +695,16 @@ export const api = {
             )
             .then((r) => r.data),
 
+    hideOrg: (slug) =>
+        client
+            .post(`/admin/organisations/${slug}/hide`)
+            .then((r) => r.data),
+
+    restoreOrg: (slug) =>
+        client
+            .post(`/admin/organisations/${slug}/restore`)
+            .then((r) => r.data),
+
     // ─────────────────────────────────────────────────────────
     // Events
     // ─────────────────────────────────────────────────────────

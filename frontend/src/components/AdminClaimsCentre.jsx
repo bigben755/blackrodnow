@@ -123,23 +123,16 @@ export default function AdminClaimsCentre() {
     };
 
     const approve = async (claim) => {
-        const verification = verificationByRequest[claim.id];
-        if (verification?.status !== "approved") {
-            toast.error("Verify the claimant's relationship with the organisation before granting access");
-            return;
-        }
-        if (!window.confirm(`Grant ${claim.contact_name || claim.contact_email} administrator access to ${claim.org_name}?`)) return;
+        if (!window.confirm(`Approve ${claim.contact_name || claim.contact_email} to manage ${claim.org_name}? They'll be emailed a link to set their password.`)) return;
         setBusyId(claim.id);
         try {
             await api.reviewOrgEditRequest(claim.id, {
                 status: "approved",
-                reviewer_notes: notes[claim.id] || `Relationship verified by ${verification.method || "admin check"}.`,
+                reviewer_notes: notes[claim.id] || "",
             });
-            // The backend claim-review gate records the organisation as managed
-            // only after the independent relationship check has passed.
             await refresh();
             await load();
-            toast.success(`Access granted to ${claim.org_name}`);
+            toast.success(`Approved — set-password link emailed to ${claim.contact_email}`);
         } catch (error) {
             toast.error(error?.response?.data?.detail || "Could not approve claim");
         } finally {
@@ -148,15 +141,15 @@ export default function AdminClaimsCentre() {
     };
 
     const reject = async (claim) => {
-        if (!window.confirm(`Reject this claim for ${claim.org_name}?`)) return;
+        if (!window.confirm(`Decline this request for ${claim.org_name}? The claimant will be emailed.`)) return;
         setBusyId(claim.id);
         try {
             await api.reviewOrgEditRequest(claim.id, {
                 status: "rejected",
-                reviewer_notes: notes[claim.id] || "The organisation relationship could not be verified.",
+                reviewer_notes: notes[claim.id] || "",
             });
             await load();
-            toast.success("Claim rejected");
+            toast.success("Request declined — claimant notified");
         } catch (error) {
             toast.error(error?.response?.data?.detail || "Could not reject claim");
         } finally {
@@ -174,7 +167,7 @@ export default function AdminClaimsCentre() {
                     <div className="text-[10px] font-black uppercase tracking-[0.2em] text-primary">Organisation access</div>
                     <h2 className="font-display font-black text-3xl mt-1">Official profile claims</h2>
                     <p className="text-sm text-muted-foreground mt-2 max-w-3xl">
-                        A claimant has already proved control of the email address they entered using the six-digit code. This second stage checks that they are actually authorised to represent the organisation before admin access is granted.
+                        Review each request and approve or decline it. Approving emails the claimant a one-use link (valid 7 days) to set their password; declining emails them a polite notice. The checks on the right are optional extra evidence.
                     </p>
                 </div>
                 <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full border border-border text-xs font-bold"><RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh</button>
@@ -223,7 +216,7 @@ export default function AdminClaimsCentre() {
 
                                     <div className="mt-4 grid md:grid-cols-2 gap-3">
                                         <Info label="Claimant" icon={UserCheck} value={claim.contact_name || "Not supplied"} />
-                                        <Info label="Claimant email · verified by code" icon={Mail} value={claimantEmail} />
+                                        <Info label="Claimant email" icon={Mail} value={claimantEmail} />
                                         <Info label="Phone supplied" icon={Phone} value={claim.contact_phone || "Not supplied"} />
                                         <Info label="Established organisation email" icon={Mail} value={establishedEmail || "None held"} />
                                     </div>
@@ -236,7 +229,7 @@ export default function AdminClaimsCentre() {
                                     )}
 
                                     <div className="mt-4 rounded-2xl bg-muted/40 p-4">
-                                        <div className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">Claimant's evidence</div>
+                                        <div className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">Their connection to the organisation</div>
                                         <div className="mt-2 text-sm whitespace-pre-wrap">{claim.message || "No additional evidence supplied."}</div>
                                     </div>
 
@@ -273,8 +266,8 @@ export default function AdminClaimsCentre() {
                                     {!establishedEmail && !verified && (
                                         <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 flex gap-2"><AlertTriangle className="h-4 w-4 shrink-0" /> No established email is held, so an independent email confirmation cannot be sent.</div>
                                     )}
-                                    <button type="button" onClick={() => approve(claim)} disabled={!verified || busyId === claim.id || rejectedByOrg} className="claim-primary disabled:opacity-40"><CheckCircle2 className="h-4 w-4" /> Grant access</button>
-                                    <button type="button" onClick={() => reject(claim)} disabled={busyId === claim.id} className="claim-danger"><XCircle className="h-4 w-4" /> Reject claim</button>
+                                    <button type="button" data-testid={`claim-approve-${claim.id}`} onClick={() => approve(claim)} disabled={busyId === claim.id} className="claim-primary disabled:opacity-40"><CheckCircle2 className="h-4 w-4" /> Approve &amp; email link</button>
+                                    <button type="button" data-testid={`claim-decline-${claim.id}`} onClick={() => reject(claim)} disabled={busyId === claim.id} className="claim-danger"><XCircle className="h-4 w-4" /> Decline</button>
                                 </div>
                             </div>
                         </article>
@@ -285,7 +278,7 @@ export default function AdminClaimsCentre() {
                     <div className="rounded-3xl border border-border bg-surface p-10 text-center">
                         <CheckCircle2 className="h-8 w-8 mx-auto text-emerald-600" />
                         <h3 className="font-bold mt-3">No organisation claims waiting</h3>
-                        <p className="text-sm text-muted-foreground mt-1">New verified-email claim requests will appear here automatically.</p>
+                        <p className="text-sm text-muted-foreground mt-1">New requests to manage an organisation page will appear here automatically.</p>
                     </div>
                 )}
             </div>

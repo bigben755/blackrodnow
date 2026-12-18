@@ -1067,22 +1067,7 @@ def install_community_actions(*, app, api, db, public_url: str, admin_code: str)
             if not existing:
                 raise HTTPException(404, "Request not found")
 
-            if req.status == "approved" and existing.get("request_type") == "claim":
-                verified = bool(existing.get("relationship_verified_at"))
-                if not verified:
-                    approved_check = await db.org_claim_relationship_checks.find_one(
-                        {"request_id": request_id, "status": "approved"},
-                        {"_id": 0, "id": 1},
-                        sort=[("responded_at", -1), ("created_at", -1)],
-                    )
-                    verified = bool(approved_check)
-
-                if not verified:
-                    raise HTTPException(
-                        409,
-                        "This claim cannot be approved until the claimant's authority to represent the organisation has been independently verified in Admin → Claims.",
-                    )
-
+            # Admin review is the verification step; approval emails a set-password link.
             # Reuse the original server.py implementation so existing claim/edit
             # approval behaviour, credential emails and audit behaviour are preserved.
             result = await original_claim_review(request_id, req)

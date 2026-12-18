@@ -36,9 +36,8 @@ export default function OrganisationDetail() {
     const [claimOpen, setClaimOpen] = useState(false);
     const [editOpen, setEditOpen] = useState(false);
     const [claimBusy, setClaimBusy] = useState(false);
-    const [claimNeedsCode, setClaimNeedsCode] = useState(false);
     const [editBusy, setEditBusy] = useState(false);
-    const [claimForm, setClaimForm] = useState({ contact_name: "", contact_email: "", contact_phone: "", message: "", verification_code: "" });
+    const [claimForm, setClaimForm] = useState({ contact_name: "", contact_email: "", contact_phone: "", message: "" });
     const [editForm, setEditForm] = useState({
         name: "",
         short: "",
@@ -109,12 +108,27 @@ export default function OrganisationDetail() {
     const businessHost = isBusinessHost(org);
     const hostVisible = !businessHost || hostHasUpcomingActivity(org, events);
     const orgEvents = eventsByOrg(events, org.slug);
+    const _nowMs = Date.now();
+    const _isPast = (e) => {
+        const d = new Date(e.end || e.start);
+        return !Number.isNaN(d.getTime()) && d.getTime() < _nowMs;
+    };
+    const upcomingEvents = orgEvents
+        .filter((e) => !_isPast(e))
+        .sort((a, b) => new Date(a.start) - new Date(b.start));
+    const pastEvents = orgEvents
+        .filter(_isPast)
+        .sort((a, b) => new Date(b.start) - new Date(a.start));
     const orgFeed = businessHost ? [] : feed.filter((p) => p.orgSlug === org.slug);
     const orgVols = volunteerOpps.filter((v) => v.orgSlug === org.slug);
 
     const handleFollow = async () => {
         const nowFollowing = await toggleFollowOrg(org.slug);
-        toast.success(nowFollowing ? `Now following ${org.name}` : `Unfollowed ${org.name}`);
+        toast.success(nowFollowing ? `Now following ${org.name}` : `Unfollowed ${org.name}`, {
+            description: nowFollowing
+                ? "Their events will be highlighted for you and included in your weekly digest if you subscribe."
+                : "They won't be prioritised in your digest any more.",
+        });
     };
 
     // Activity hosts are only visible while they have upcoming activities.
@@ -138,24 +152,17 @@ export default function OrganisationDetail() {
         e.preventDefault();
         setClaimBusy(true);
         try {
-            const response = await api.claimOrg(org.slug, {
+            await api.claimOrg(org.slug, {
                 contact_name: claimForm.contact_name,
                 contact_email: claimForm.contact_email,
                 contact_phone: claimForm.contact_phone,
                 message: claimForm.message,
-                verification_code: claimForm.verification_code,
             });
-            if (response?.requires_verification) {
-                setClaimNeedsCode(true);
-                toast.success("Verification code sent", { description: "Check your email, then enter the 6-digit code to complete your claim." });
-            } else {
-                toast.success("Claim request sent", { description: "Admins will review the profile ownership request." });
-                setClaimOpen(false);
-                setClaimNeedsCode(false);
-                setClaimForm({ contact_name: "", contact_email: "", contact_phone: "", message: "", verification_code: "" });
-            }
+            toast.success("Request sent", { description: "We'll review it and email you a link to set your password once approved." });
+            setClaimOpen(false);
+            setClaimForm({ contact_name: "", contact_email: "", contact_phone: "", message: "" });
         } catch (error) {
-            toast.error(error?.response?.data?.detail || "Couldn't send claim request");
+            toast.error(error?.response?.data?.detail || "Couldn't send your request");
         } finally {
             setClaimBusy(false);
         }
@@ -264,9 +271,10 @@ export default function OrganisationDetail() {
                             <button
                                 type="button"
                                 onClick={() => setClaimOpen(true)}
+                                data-testid="claim-profile-btn"
                                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full border-2 border-foreground text-sm font-semibold"
                             >
-                                <PenLine className="h-4 w-4" /> Claim this profile
+                                <PenLine className="h-4 w-4" /> Is this your organisation?
                             </button>
                             <button
                                 type="button"
@@ -298,10 +306,10 @@ export default function OrganisationDetail() {
                             </>
                         )}
 
-                        {orgEvents.length > 0 && (
+                        {upcomingEvents.length > 0 && (
                             <Section title="Upcoming events">
                                 <div className="grid sm:grid-cols-2 gap-3">
-                                    {orgEvents.map((e) => (
+                                    {upcomingEvents.map((e) => (
                                         <Link
                                             key={e.id}
                                             to={`/events/${e.id}`}
@@ -315,6 +323,33 @@ export default function OrganisationDetail() {
                                         </Link>
                                     ))}
                                 </div>
+                            </Section>
+                        )}
+
+                        {pastEvents.length > 0 && (
+                            <Section title="">
+                                <details className="group rounded-2xl border border-border bg-background/50" data-testid="org-past-events">
+                                    <summary className="cursor-pointer list-none select-none px-4 py-3 text-sm font-display font-bold flex items-center justify-between">
+                                        <span>Past events ({pastEvents.length})</span>
+                                        <span className="text-xs font-semibold text-muted-foreground group-open:hidden">Show</span>
+                                        <span className="text-xs font-semibold text-muted-foreground hidden group-open:inline">Hide</span>
+                                    </summary>
+                                    <div className="grid sm:grid-cols-2 gap-3 p-4 pt-0">
+                                        {pastEvents.map((e) => (
+                                            <Link
+                                                key={e.id}
+                                                to={`/events/${e.id}`}
+                                                className="p-4 rounded-2xl border border-border bg-muted/30 hover:border-primary/30 transition opacity-80"
+                                            >
+                                                <CategoryBadge category={e.category} />
+                                                <h4 className="font-display font-bold text-base mt-2">{e.title}</h4>
+                                                <p className="text-xs text-muted-foreground mt-1">
+                                                    {formatDate(e.start)} · {formatTime(e.start)} · {e.venue}
+                                                </p>
+                                            </Link>
+                                        ))}
+                                    </div>
+                                </details>
                             </Section>
                         )}
 
@@ -441,46 +476,34 @@ export default function OrganisationDetail() {
 
             <Dialog open={claimOpen} onOpenChange={(open) => {
                 setClaimOpen(open);
-                if (!open) {
-                    setClaimNeedsCode(false);
-                    setClaimForm({ contact_name: "", contact_email: "", contact_phone: "", message: "", verification_code: "" });
-                }
+                if (!open) setClaimForm({ contact_name: "", contact_email: "", contact_phone: "", message: "" });
             }}>
-                <DialogContent className="sm:max-w-xl">
+                <DialogContent className="sm:max-w-xl" data-testid="claim-dialog">
                     <DialogHeader>
-                        <DialogTitle>Claim this profile</DialogTitle>
+                        <DialogTitle>Manage this page</DialogTitle>
                     </DialogHeader>
                     <form onSubmit={submitClaim} className="space-y-4">
-                        <p className="text-sm text-muted-foreground">Tell us who you are and how you're connected to this organisation. We will send a verification code to your email before your claim is submitted.</p>
+                        <div className="text-sm text-muted-foreground space-y-1">
+                            <p>Run or help run {org.name}? Ask to manage this page and you'll be able to add events, news and update details.</p>
+                            <p>We check every request by hand. Once approved, we'll email you a link to set your password and sign in.</p>
+                        </div>
                         <Field label="Your name" required>
-                            <input value={claimForm.contact_name} onChange={(e) => setClaimForm((f) => ({ ...f, contact_name: e.target.value }))} className={inp} required />
+                            <input data-testid="claim-name-input" value={claimForm.contact_name} onChange={(e) => setClaimForm((f) => ({ ...f, contact_name: e.target.value }))} className={inp} required />
                         </Field>
                         <div className="grid sm:grid-cols-2 gap-4">
                             <Field label="Email" required>
-                                <input type="email" value={claimForm.contact_email} onChange={(e) => setClaimForm((f) => ({ ...f, contact_email: e.target.value }))} className={inp} required />
+                                <input data-testid="claim-email-input" type="email" value={claimForm.contact_email} onChange={(e) => setClaimForm((f) => ({ ...f, contact_email: e.target.value }))} className={inp} required />
                             </Field>
                             <Field label="Phone number">
-                                <input type="tel" value={claimForm.contact_phone} onChange={(e) => setClaimForm((f) => ({ ...f, contact_phone: e.target.value }))} className={inp} placeholder="So we can call to verify" />
+                                <input data-testid="claim-phone-input" type="tel" value={claimForm.contact_phone} onChange={(e) => setClaimForm((f) => ({ ...f, contact_phone: e.target.value }))} className={inp} placeholder="Optional — helps us confirm quickly" />
                             </Field>
                         </div>
-                        <Field label="Your role and proof of ownership" required>
-                            <textarea rows={4} value={claimForm.message} onChange={(e) => setClaimForm((f) => ({ ...f, message: e.target.value }))} className={inp} required placeholder="e.g. I'm the club secretary — our website / social handle / Companies House number is…" />
+                        <Field label="How are you connected to the organisation?" required>
+                            <textarea data-testid="claim-message-input" rows={3} minLength={10} value={claimForm.message} onChange={(e) => setClaimForm((f) => ({ ...f, message: e.target.value }))} className={inp} required placeholder="e.g. I'm the club secretary" />
                         </Field>
-                        {claimNeedsCode && (
-                            <Field label="Verification code" required>
-                                <input
-                                    value={claimForm.verification_code}
-                                    onChange={(e) => setClaimForm((f) => ({ ...f, verification_code: e.target.value.replace(/\D/g, "").slice(0, 6) }))}
-                                    className={inp}
-                                    inputMode="numeric"
-                                    placeholder="6-digit code"
-                                    required
-                                />
-                            </Field>
-                        )}
                         <DialogFooter>
-                            <button type="button" onClick={() => setClaimOpen(false)} className="px-4 py-2 rounded-full border border-border text-sm font-semibold">Cancel</button>
-                            <button type="submit" disabled={claimBusy} className="px-4 py-2 rounded-full bg-primary text-primary-foreground text-sm font-semibold disabled:opacity-60">{claimBusy ? "Sending…" : (claimNeedsCode ? "Verify and submit claim" : "Send verification code")}</button>
+                            <button type="button" data-testid="claim-cancel-btn" onClick={() => setClaimOpen(false)} className="px-4 py-2 rounded-full border border-border text-sm font-semibold">Cancel</button>
+                            <button type="submit" data-testid="claim-submit-btn" disabled={claimBusy} className="px-4 py-2 rounded-full bg-primary text-primary-foreground text-sm font-semibold disabled:opacity-60">{claimBusy ? "Sending…" : "Send request"}</button>
                         </DialogFooter>
                     </form>
                 </DialogContent>
@@ -534,7 +557,7 @@ export default function OrganisationDetail() {
 
 const Section = ({ title, children }) => (
     <section className="rounded-3xl border border-border bg-surface p-5 sm:p-6">
-        <h2 className="font-display font-bold text-lg mb-3">{title}</h2>
+        {title ? <h2 className="font-display font-bold text-lg mb-3">{title}</h2> : null}
         {children}
     </section>
 );

@@ -46,8 +46,9 @@ export default function NewsletterSection() {
                         Get the Blackrod Now digest, every Friday morning.
                     </h2>
                     <p className="mt-3 text-secondary-foreground/80 max-w-lg">
-                        A round-up of the events, freebies and good causes near you — tailored to the
-                        organisations and topics you follow. Free forever, unsubscribe in one click.
+                        A round-up of the events, freebies and good causes near you. Tap the heart on any
+                        organisation or topic to follow it — those appear first in your digest, and any you
+                        follow later are added automatically. Free forever, unsubscribe in one click.
                     </p>
                     {(follows.orgs.length + follows.categories.length) > 0 && (
                         <p className="mt-3 text-secondary-foreground/70 text-sm">

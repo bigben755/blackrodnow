@@ -6,12 +6,16 @@ import {
     CheckCircle2,
     Clock,
     ExternalLink,
+    Eye,
+    EyeOff,
     Mail,
     RefreshCw,
     Search,
+    Trash2,
     Users,
 } from "lucide-react";
 import { toast } from "sonner";
+import { api } from "@/lib/api";
 import { getAdminOrganisationOverview } from "@/lib/communityActions";
 
 const FILTERS = [
@@ -97,6 +101,45 @@ export default function AdminOrganisationOverview({ onMessageOrg }) {
     React.useEffect(() => {
         load();
     }, [load]);
+
+    const handleHide = async (org) => {
+        try {
+            await api.hideOrg(org.slug);
+            toast.success(`“${org.name || org.slug}” is now hidden from the public site`);
+            load();
+        } catch (error) {
+            toast.error(error?.response?.data?.detail || "Could not hide organisation");
+        }
+    };
+
+    const handleRestore = async (org) => {
+        try {
+            await api.restoreOrg(org.slug);
+            toast.success(`“${org.name || org.slug}” is live again`);
+            load();
+        } catch (error) {
+            toast.error(error?.response?.data?.detail || "Could not restore organisation");
+        }
+    };
+
+    const handleDelete = async (org) => {
+        const typed = window.prompt(
+            `This permanently deletes “${org.name || org.slug}” and ALL of its events, listings, claims and uploads. This cannot be undone.\n\nType the organisation name to confirm:`
+        );
+        if (typed === null) return;
+        if (typed.trim() !== String(org.name || org.slug).trim()) {
+            toast.error("Name did not match — nothing was deleted");
+            return;
+        }
+        try {
+            const res = await api.deleteOrg(org.slug);
+            toast.success(`Deleted “${org.name || org.slug}”${res?.events_removed ? ` and ${res.events_removed} event(s)` : ""}`);
+            load();
+        } catch (error) {
+            toast.error(error?.response?.data?.detail || "Could not delete organisation");
+        }
+    };
+
 
     const rows = React.useMemo(() => {
         const needle = query.trim().toLowerCase();
@@ -290,6 +333,33 @@ export default function AdminOrganisationOverview({ onMessageOrg }) {
                                                     <Mail className="h-3.5 w-3.5" /> Message
                                                 </button>
                                             )}
+                                            {org.status === "hidden" ? (
+                                                <button
+                                                    type="button"
+                                                    data-testid={`org-restore-${org.slug}`}
+                                                    onClick={() => handleRestore(org)}
+                                                    className="org-overview-action"
+                                                >
+                                                    <Eye className="h-3.5 w-3.5" /> Restore
+                                                </button>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    data-testid={`org-hide-${org.slug}`}
+                                                    onClick={() => handleHide(org)}
+                                                    className="org-overview-action"
+                                                >
+                                                    <EyeOff className="h-3.5 w-3.5" /> Hide
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                data-testid={`org-delete-${org.slug}`}
+                                                onClick={() => handleDelete(org)}
+                                                className="org-overview-action org-overview-action-danger"
+                                            >
+                                                <Trash2 className="h-3.5 w-3.5" /> Delete
+                                            </button>
                                         </div>
                                     </td>
                                 </tr>
@@ -313,7 +383,7 @@ export default function AdminOrganisationOverview({ onMessageOrg }) {
                 Claimed means an organisation profile has an approved profile claim or is marked as managed by the organisation. “With admins” counts recorded owner/admin addresses and active owner/admin member accounts. Last activity uses organisation/member sign-ins and claim activity, rather than routine site-admin edits.
             </p>
 
-            <style>{`.org-overview-action{display:inline-flex;align-items:center;gap:.3rem;border:1px solid hsl(var(--border));border-radius:9999px;padding:.4rem .65rem;font-size:.7rem;font-weight:700;white-space:nowrap}.org-overview-action:hover{background:hsl(var(--muted))}`}</style>
+            <style>{`.org-overview-action{display:inline-flex;align-items:center;gap:.3rem;border:1px solid hsl(var(--border));border-radius:9999px;padding:.4rem .65rem;font-size:.7rem;font-weight:700;white-space:nowrap}.org-overview-action:hover{background:hsl(var(--muted))}.org-overview-action-danger{border-color:hsl(var(--destructive)/.4);color:hsl(var(--destructive))}.org-overview-action-danger:hover{background:hsl(var(--destructive)/.1)}`}</style>
         </section>
     );
 }

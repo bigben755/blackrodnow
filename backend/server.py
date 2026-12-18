@@ -106,6 +106,7 @@ ORG_AUTH_SECRET = os.environ.get("ORG_AUTH_SECRET", f"{APP_NAME}:{ADMIN_LAUNCH_C
 ORG_AUTH_TOKEN_TTL_SECONDS = int(os.environ.get("ORG_AUTH_TOKEN_TTL_SECONDS", "43200"))
 ORG_CLAIM_VERIFY_TTL_MINUTES = int(os.environ.get("ORG_CLAIM_VERIFY_TTL_MINUTES", "20"))
 ORG_CLAIM_VERIFY_MAX_ATTEMPTS = int(os.environ.get("ORG_CLAIM_VERIFY_MAX_ATTEMPTS", "5"))
+CLAIM_SETUP_LINK_DAYS = 7
 ORG_CLAIM_MAX_STARTS_PER_HOUR = int(os.environ.get("ORG_CLAIM_MAX_STARTS_PER_HOUR", "5"))
 
 # ─────────── DB ───────────
@@ -805,7 +806,7 @@ class Organisation(BaseModel):
     logo_thumb_path: Optional[str] = None
     cover_path: Optional[str] = None
     upcoming: int = 0
-    status: Literal["approved", "pending", "rejected", "suspended", "archived"] = "approved"
+    status: Literal["approved", "pending", "rejected", "suspended", "archived", "hidden"] = "approved"
     # Activity-first policy: business hosts are listed only through the
     # activities they run — never in the public directory.
     org_type: Literal["community", "charity", "business_host"] = "community"
@@ -1527,6 +1528,58 @@ async def admin_org_status(
     return org
 
 
+@api.post("/admin/organisations/{slug}/hide")
+async def admin_hide_org(
+    slug: str,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    """Reversibly hide an organisation and everything it shows publicly."""
+    _require_admin_from_request(request, authorization, admin_code)
+    org = await _find_org(slug)
+    prev = org.get("status") or "approved"
+    await db.orgs.update_one(
+        {"slug": slug},
+        {"$set": {"status": "hidden", "hidden_from_status": prev, "hidden_at": now_iso(), "updated_at": now_iso()}},
+    )
+    await _audit(
+        action="org_hidden",
+        entity_type="org",
+        entity_id=slug,
+        summary=f"Organisation hidden: {org.get('name') or slug}",
+        meta={"previous_status": prev},
+    )
+    return await _find_org(slug)
+
+
+@api.post("/admin/organisations/{slug}/restore")
+async def admin_restore_org(
+    slug: str,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    """Bring a hidden organisation back to its previous (or approved) status."""
+    _require_admin_from_request(request, authorization, admin_code)
+    org = await _find_org(slug)
+    restore_to = org.get("hidden_from_status") or "approved"
+    if restore_to == "hidden":
+        restore_to = "approved"
+    await db.orgs.update_one(
+        {"slug": slug},
+        {"$set": {"status": restore_to, "updated_at": now_iso()}, "$unset": {"hidden_from_status": "", "hidden_at": ""}},
+    )
+    await _audit(
+        action="org_restored",
+        entity_type="org",
+        entity_id=slug,
+        summary=f"Organisation restored: {org.get('name') or slug}",
+        meta={"restored_to": restore_to},
+    )
+    return await _find_org(slug)
+
+
 @api.delete("/admin/organisations/{slug}")
 async def admin_delete_org(
     slug: str,
@@ -1534,18 +1587,57 @@ async def admin_delete_org(
     authorization: Optional[str] = Header(None),
     admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
 ):
+    """Permanently delete an organisation and cascade to its events, claim
+    records, members, uploaded documents and password credentials."""
     _require_admin_from_request(request, authorization, admin_code)
 
     org = await _find_org(slug)
-    await db.orgs.delete_one({"slug": slug})
+    # Remove uploaded objects (logo/cover/documents) best-effort.
+    try:
+        docs = await db.documents.find({"org_slug": slug}, {"_id": 0, "storage_path": 1}).to_list(2000)
+        for d in docs:
+            path = d.get("storage_path")
+            if not path:
+                continue
+            try:
+                key = init_storage()
+                if key:
+                    requests.delete(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=30)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    results = await asyncio.gather(
+        db.orgs.delete_one({"slug": slug}),
+        db.events.delete_many({"orgSlug": slug}),
+        db.feed.delete_many({"orgSlug": slug}),
+        db.documents.delete_many({"org_slug": slug}),
+        db.org_members.delete_many({"org_slug": slug}),
+        db.org_member_invites.delete_many({"org_slug": slug}),
+        db.org_edit_requests.delete_many({"org_slug": slug}),
+        db.org_claim_invites.delete_many({"org_slug": slug}),
+        db.org_claim_challenges.delete_many({"org_slug": slug}),
+        db.org_passwords.delete_many({"slug": slug}),
+        db.org_password_resets.delete_many({"slug": slug}),
+        db.notifications.delete_many({"org_slug": slug}),
+        db.volunteers.delete_many({"orgSlug": slug}),
+        return_exceptions=True,
+    )
+    events_removed = 0
+    try:
+        events_removed = getattr(results[1], "deleted_count", 0)
+    except Exception:
+        events_removed = 0
     await _audit(
         action="org_deleted",
         entity_type="org",
         entity_id=slug,
-        summary=f"Organisation deleted: {org.get('name') or slug}",
+        summary=f"Organisation permanently deleted: {org.get('name') or slug}",
         actor="admin",
+        meta={"events_removed": events_removed},
     )
-    return {"ok": True}
+    return {"ok": True, "deleted": True, "events_removed": events_removed}
 
 
 @api.post("/admin/organisations")
@@ -1823,7 +1915,11 @@ async def admin_reset_member_invite(
     new_token_value = new_token()
     await db.org_member_invites.update_one(
         {"id": invite_id},
-        {"$set": {"token": new_token_value, "sent_at": now_iso()}},
+        {"$set": {
+            "token": new_token_value,
+            "sent_at": now_iso(),
+            **({"expires_at": (datetime.now(timezone.utc) + timedelta(days=CLAIM_SETUP_LINK_DAYS)).isoformat()} if invite.get("expires_at") else {}),
+        }},
     )
     invite["token"] = new_token_value
     invite["sent_at"] = now_iso()
@@ -1858,7 +1954,10 @@ async def redeem_org_member_invite(req: OrgMemberRedeemReq):
     if not invite:
         raise HTTPException(404, "Invitation token not found")
     if invite.get("status") != "pending":
-        raise HTTPException(400, "Invitation is no longer valid")
+        raise HTTPException(400, "This link has already been used or is no longer valid")
+    if invite.get("expires_at") and invite["expires_at"] < now_iso():
+        await db.org_member_invites.update_one({"id": invite["id"]}, {"$set": {"status": "expired"}})
+        raise HTTPException(400, "This link has expired. Please contact us for a new one")
     password = (req.password or "").strip()
     if len(password) < 8:
         raise HTTPException(400, "Password must be at least 8 characters")
@@ -2306,6 +2405,8 @@ def _ip_from_request(request: Request) -> str:
 
 @api.post("/organisations/{slug}/claim")
 async def claim_organisation(slug: str, req: OrgClaimReq, request: Request):
+    """Single-step claim request; a site admin reviews it and, on approval,
+    the claimant receives a one-use link to set their password."""
     org = await _find_org(slug)
     contact_email = str(req.contact_email).strip().lower()
     contact_name = req.contact_name.strip()
@@ -2313,140 +2414,64 @@ async def claim_organisation(slug: str, req: OrgClaimReq, request: Request):
     message = req.message.strip()
     ip = _ip_from_request(request)
 
-    if len(message) < 20:
-        raise HTTPException(400, "Please include more ownership detail (at least 20 characters)")
-
-    # Step 1: request a verification code by email.
-    if not (req.verification_code or "").strip():
-        pending_existing = await db.org_edit_requests.find_one(
-            {
-                "request_type": "claim",
-                "org_slug": org["slug"],
-                "contact_email": contact_email,
-                "status": "pending",
-            },
-            {"_id": 0, "id": 1},
-        )
-        if pending_existing:
-            raise HTTPException(409, "A claim request is already pending for this email and organisation")
-
-        hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-        by_email = await db.org_claim_challenges.count_documents({
-            "contact_email": contact_email,
-            "created_at": {"$gte": hour_ago},
-        })
-        if by_email >= ORG_CLAIM_MAX_STARTS_PER_HOUR:
-            raise HTTPException(429, "Too many claim attempts. Please try again later")
-        if ip:
-            by_ip = await db.org_claim_challenges.count_documents({
-                "ip": ip,
-                "created_at": {"$gte": hour_ago},
-            })
-            if by_ip >= (ORG_CLAIM_MAX_STARTS_PER_HOUR * 2):
-                raise HTTPException(429, "Too many claim attempts from this network. Please try again later")
-
-        code = _org_claim_code()
-        challenge = {
-            "id": new_id(),
-            "org_slug": org["slug"],
-            "org_name": org.get("name") or org["slug"],
-            "contact_name": contact_name,
-            "contact_email": contact_email,
-            "contact_phone": contact_phone,
-            "message": message,
-            "code_hash": _org_claim_code_hash(org["slug"], contact_email, code),
-            "attempts": 0,
-            "status": "pending",
-            "ip": ip,
-            "created_at": now_iso(),
-            "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=ORG_CLAIM_VERIFY_TTL_MINUTES)).isoformat(),
-        }
-        await db.org_claim_challenges.insert_one(challenge)
-
-        verify_html = (
-            f"<p>Hello {html.escape(contact_name or 'there')},</p>"
-            f"<p>Use this verification code to continue your claim for <strong>{html.escape(challenge['org_name'])}</strong> on Blackrod Now:</p>"
-            f"<p style='font-size:28px;letter-spacing:4px;font-weight:700'>{code}</p>"
-            f"<p>This code expires in {ORG_CLAIM_VERIFY_TTL_MINUTES} minutes.</p>"
-            f"<p>If you did not request this, you can ignore this email.</p>"
-            + _EMAIL_SIGNATURE
-        )
-        asyncio.create_task(asyncio.to_thread(
-            resend_send,
-            contact_email,
-            f"Verify your claim for {challenge['org_name']} on Blackrod Now",
-            verify_html,
-        ))
-        return {
-            "ok": True,
-            "requires_verification": True,
-            "detail": "Verification code sent",
-            "expires_in_minutes": ORG_CLAIM_VERIFY_TTL_MINUTES,
-        }
-
-    # Step 2: verify code and create the claim request.
-    code_candidate = re.sub(r"\D", "", str(req.verification_code or ""))
-    if len(code_candidate) != 6:
-        raise HTTPException(400, "Enter a valid 6-digit verification code")
-
-    challenge = await _latest_claim_challenge(org["slug"], contact_email)
-    if not challenge:
-        raise HTTPException(400, "Start your claim first so we can send a verification code")
-    if (challenge.get("expires_at") or "") < now_iso():
-        await db.org_claim_challenges.update_one({"id": challenge["id"]}, {"$set": {"status": "expired"}})
-        raise HTTPException(400, "Verification code has expired. Request a new code")
-    if int(challenge.get("attempts") or 0) >= ORG_CLAIM_VERIFY_MAX_ATTEMPTS:
-        raise HTTPException(429, "Too many incorrect codes. Request a new verification code")
-
-    expected = _org_claim_code_hash(org["slug"], contact_email, code_candidate)
-    if not hmac.compare_digest(expected, challenge.get("code_hash") or ""):
-        await db.org_claim_challenges.update_one(
-            {"id": challenge["id"]},
-            {"$inc": {"attempts": 1}, "$set": {"updated_at": now_iso()}},
-        )
-        raise HTTPException(400, "Verification code is incorrect")
+    if not contact_name:
+        raise HTTPException(400, "Please tell us your name")
+    if len(message) < 10:
+        raise HTTPException(400, "Please tell us a little about your connection to the organisation")
 
     pending_existing = await db.org_edit_requests.find_one(
-        {
-            "request_type": "claim",
-            "org_slug": org["slug"],
-            "contact_email": contact_email,
-            "status": "pending",
-        },
+        {"request_type": "claim", "org_slug": org["slug"], "contact_email": contact_email, "status": "pending"},
         {"_id": 0, "id": 1},
     )
     if pending_existing:
-        raise HTTPException(409, "A claim request is already pending for this email and organisation")
+        raise HTTPException(409, "You already have a claim waiting for review for this organisation")
+
+    hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    recent = await db.org_edit_requests.count_documents(
+        {"request_type": "claim", "contact_email": contact_email, "created_at": {"$gte": hour_ago}}
+    )
+    if recent >= ORG_CLAIM_MAX_STARTS_PER_HOUR:
+        raise HTTPException(429, "Too many claim requests. Please try again later")
 
     edit_request = OrgEditRequest(
         request_type="claim",
         org_slug=org["slug"],
         org_name=org["name"],
-        payload={
-            "security": {
-                "email_verified": True,
-                "verification_channel": "email_code",
-                "verified_at": now_iso(),
-                "ip": ip,
-            }
-        },
-        contact_name=challenge.get("contact_name", ""),
+        payload={"security": {"email_verified": False, "verification_channel": "admin_review", "ip": ip}},
+        contact_name=contact_name,
         contact_email=contact_email,
-        contact_phone=challenge.get("contact_phone", ""),
-        message=challenge.get("message", ""),
+        contact_phone=contact_phone,
+        message=message,
     )
     await db.org_edit_requests.insert_one(edit_request.model_dump())
-    await db.org_claim_challenges.update_one(
-        {"id": challenge["id"]},
-        {"$set": {"status": "verified", "verified_at": now_iso()}},
+
+    org_name = html.escape(org.get("name") or org["slug"])
+    ack_html = (
+        f"<p>Hi {html.escape(contact_name)},</p>"
+        f"<p>Thanks for asking to manage <strong>{org_name}</strong> on Blackrod Now. "
+        "A member of our team will review your request, usually within a couple of days.</p>"
+        "<p>If it's approved, we'll email you a secure link to set your password and sign in.</p>"
+        + _EMAIL_SIGNATURE
     )
+    asyncio.create_task(asyncio.to_thread(resend_send, contact_email, f"We've received your request for {org.get('name') or org['slug']}", ack_html))
+    admin_html = (
+        f"<p>New claim request for <strong>{org_name}</strong>.</p>"
+        f"<p><strong>Name:</strong> {html.escape(contact_name)}<br>"
+        f"<strong>Email:</strong> {html.escape(contact_email)}<br>"
+        f"<strong>Phone:</strong> {html.escape(contact_phone or '-')}</p>"
+        f"<p><strong>Connection:</strong> {html.escape(message)}</p>"
+        f"<p>Review it in Admin → Claims: <a href='{PUBLIC_URL}/admin'>{PUBLIC_URL}/admin</a></p>"
+    )
+    for admin_email in ADMIN_INBOX_EMAILS:
+        asyncio.create_task(asyncio.to_thread(resend_send, admin_email, f"Claim request: {org.get('name') or org['slug']}", admin_html))
+
     await _audit(
         action="org_claim_submitted",
         entity_type="org",
         entity_id=org["slug"],
-        summary=f"Claim submitted after email verification by {contact_email}",
+        summary=f"Claim submitted by {contact_email}",
         actor="public",
-        meta={"channel": "email_code"},
+        meta={"channel": "admin_review"},
     )
     return edit_request
 
@@ -2519,34 +2544,45 @@ async def review_org_edit_request(request_id: str, req: OrgEditRequestReview):
                 org_updates["socials"] = Socials(**org_updates["socials"])
             await db.orgs.update_one({"slug": existing["org_slug"]}, {"$set": org_updates})
     if req.status == "approved" and existing.get("request_type") == "claim":
-        # Set the default password (idempotent — won't overwrite a custom one already set).
         org_slug = existing["org_slug"]
-        existing_pwd = await _get_org_password_doc(org_slug)
-        if not existing_pwd:
-            await _set_org_password(org_slug, ORG_DEFAULT_PASSWORD, updated_by="claim-approval")
-        # Email credentials to the claimant.
-        claimant_email = existing.get("contact_email")
+        claimant_email = str(existing.get("contact_email") or "").strip().lower()
         claimant_name = existing.get("contact_name") or "there"
         org_name = existing.get("org_name") or org_slug
-        temp_password = ORG_DEFAULT_PASSWORD if not existing_pwd else "(your existing password)"
-        dashboard_url = f"{PUBLIC_URL}/organisation-dashboard"
-        email_html = (
-            f"<p>Hi {html.escape(claimant_name)},</p>"
-            f"<p>Your request to manage <strong>{html.escape(org_name)}</strong> on Blackrod Now has been approved.</p>"
-            f"<p>You can log in to your organisation dashboard here:<br>"
-            f"<a href='{dashboard_url}'>{dashboard_url}</a></p>"
-            f"<p><strong>Organisation:</strong> {html.escape(org_name)}<br>"
-            f"<strong>Temporary password:</strong> {html.escape(temp_password)}</p>"
-            + (f"<p><em>{html.escape(req.reviewer_notes)}</em></p>" if req.reviewer_notes.strip() else "")
-            + f"<p>Please change your password after your first login.</p>"
-            f"<p>If you have any questions, just reply to this email.</p>"
-            + _EMAIL_SIGNATURE
-        )
         if claimant_email:
+            await db.org_member_invites.update_many(
+                {"org_slug": org_slug, "email": claimant_email, "status": "pending"},
+                {"$set": {"status": "revoked"}},
+            )
+            invite = OrgMemberInvite(
+                org_slug=org_slug,
+                org_name=org_name,
+                email=claimant_email,
+                role="owner",
+                invited_by="claim-approval",
+                note=req.reviewer_notes.strip(),
+                sent_at=now_iso(),
+            ).model_dump()
+            invite["expires_at"] = (datetime.now(timezone.utc) + timedelta(days=CLAIM_SETUP_LINK_DAYS)).isoformat()
+            invite["claim_request_id"] = request_id
+            await db.org_member_invites.insert_one(invite)
+            setup_url = f"{PUBLIC_URL}/member/redeem?token={invite['token']}"
+            login_url = f"{PUBLIC_URL}/member/login?slug={org_slug}"
+            email_html = (
+                f"<p>Hi {html.escape(claimant_name)},</p>"
+                f"<p>Good news — your request to manage <strong>{html.escape(org_name)}</strong> on Blackrod Now has been approved.</p>"
+                "<p>Click below to set your password. The link works once and expires in "
+                f"{CLAIM_SETUP_LINK_DAYS} days.</p>"
+                f"<p><a href='{setup_url}' style='display:inline-block;padding:12px 24px;background:#000;color:#fff;border-radius:9999px;font-weight:bold;text-decoration:none'>Set my password</a></p>"
+                f"<p>Or copy this link into your browser:<br>{setup_url}</p>"
+                f"<p>After that, sign in any time at <a href='{login_url}'>{login_url}</a> using <strong>{html.escape(claimant_email)}</strong>.</p>"
+                + (f"<p><em>{html.escape(req.reviewer_notes)}</em></p>" if req.reviewer_notes.strip() else "")
+                + "<p>If you have any questions, just reply to this email.</p>"
+                + _EMAIL_SIGNATURE
+            )
             asyncio.create_task(asyncio.to_thread(
                 resend_send,
                 claimant_email,
-                f"Your {org_name} page on Blackrod Now \u2014 access granted",
+                f"You're approved to manage {org_name} on Blackrod Now",
                 email_html,
                 None,
                 None,
@@ -3129,9 +3165,18 @@ def _expand_recurring_event(ev: Dict[str, Any], horizon_days: int = 180) -> List
     return out or [ev]
 
 
+async def _hidden_org_slugs() -> List[str]:
+    rows = await db.orgs.find({"status": "hidden"}, {"_id": 0, "slug": 1}).to_list(1000)
+    return [r["slug"] for r in rows if r.get("slug")]
+
+
 @api.get("/events")
 async def list_events(upcoming_only: bool = False, include_pending: bool = False, expand_recurring: bool = True):
     q: Dict[str, Any] = {} if include_pending else {"status": {"$nin": ["pending", "archived", "rejected"]}}
+    if not include_pending:
+        hidden_slugs = await _hidden_org_slugs()
+        if hidden_slugs:
+            q["orgSlug"] = {"$nin": hidden_slugs}
     events = await db.events.find(q, {"_id": 0}).to_list(2000)
     if expand_recurring:
         expanded: List[Dict[str, Any]] = []
@@ -3400,6 +3445,9 @@ async def calendar_feed(
     """
     base = _abs_base_url(request)
     q: Dict[str, Any] = {"status": {"$ne": "pending"}}
+    _hidden = await _hidden_org_slugs()
+    if _hidden:
+        q["$and"] = [{"orgSlug": {"$nin": _hidden}}]
 
     org_slugs: Optional[List[str]] = None
     cats: Optional[List[str]] = None
@@ -3885,7 +3933,9 @@ async def admin_delete_event(
 # ─────────── Feed ───────────
 @api.get("/feed")
 async def list_feed():
-    return await db.feed.find({}, {"_id": 0}).sort("time", -1).to_list(500)
+    hidden = await _hidden_org_slugs()
+    q = {"orgSlug": {"$nin": hidden}} if hidden else {}
+    return await db.feed.find(q, {"_id": 0}).sort("time", -1).to_list(500)
 
 
 @api.post("/feed")
@@ -5258,6 +5308,7 @@ async def subscribe(req: SubscribeReq):
                 "saved_events": saved_events,
                 "unsubscribed": False,
                 "digest": True,
+                **({"device_id": req.device_id} if req.device_id else {}),
             }},
         )
         return {
@@ -5393,6 +5444,8 @@ async def toggle_follow(req: FollowReq):
     key = "orgs" if req.kind == "org" else "categories"
     op = "$addToSet" if req.action == "add" else "$pull"
     await db.follows.update_one({"device_id": req.device_id}, {op: {key: req.value}}, upsert=True)
+    sub_key = "followed_orgs" if req.kind == "org" else "followed_categories"
+    await db.subscribers.update_many({"device_id": req.device_id}, {op: {sub_key: req.value}})
     return await get_follows(req.device_id)
 
 
@@ -9749,6 +9802,9 @@ async def _digest_event_sections(sub: dict, now_local: Optional[datetime] = None
     now_local = now_local or datetime.now(NEWSLETTER_TIMEZONE)
     window = _digest_window(now_local)
     q: Dict[str, Any] = {"status": "approved"}
+    _hidden = await _hidden_org_slugs()
+    base_q: Dict[str, Any] = {"status": "approved", **({"orgSlug": {"$nin": _hidden}} if _hidden else {})}
+    q.update(base_q)
     ors: List[Dict[str, Any]] = []
     if sub.get("followed_orgs"):
         ors.append({"orgSlug": {"$in": sub["followed_orgs"]}})
@@ -9771,7 +9827,7 @@ async def _digest_event_sections(sub: dict, now_local: Optional[datetime] = None
 
     personalised = bool(ors)
     if personalised and not events:
-        events = _select(await db.events.find({"status": "approved"}, {"_id": 0}).to_list(300))
+        events = _select(await db.events.find(base_q, {"_id": 0}).to_list(300))
         personalised = False
 
     weekend: List[dict] = []
