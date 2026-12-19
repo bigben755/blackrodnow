@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
+import { AdminPendingVolunteers } from "@/components/AdminPendingVolunteers";
 
 const isRealEvent = (event) => !event?.is_recurrence_instance;
 
@@ -128,6 +129,8 @@ export default function AdminControlCentre({
                     onClick={onOpenAccuracy}
                 />
             </div>
+
+            <AdminPendingVolunteers hideWhenEmpty className="mt-6" />
 
             <div className="grid lg:grid-cols-[1.35fr_1fr] gap-6 mt-6">
                 <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6">

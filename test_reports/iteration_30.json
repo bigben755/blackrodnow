@@ -1,0 +1,32 @@
+{
+  "summary": "Frontend E2E of org-dashboard volunteering management (desktop 1920 + mobile 390). All requested flows PASS: org-volunteering-section + Add volunteering; dialog with all 8 fields; create -> toast 'Opportunity published' + row status LIVE with location/closing date; card appears on /volunteering and /organisations/blackrod-town-council with location + 'Apply by 15 Mar 2027'; 'Get in touch' opens mailto:<contact_email> (captured mailto:test-vol@example.com); Edit pre-fills all 8 fields and new title shows on dashboard + both public pages; Pause -> 'PAUSED', button becomes Resume, hidden from both public pages; Resume -> LIVE and public again; Remove -> confirm dialog -> row gone + hidden publicly (soft delete status=removed). Admin: pending items made via API appear in admin-pending-volunteers ('Pending volunteering (2)'); approve -> public on /volunteering + org page; reject -> stays hidden, shows 'NOT APPROVED' on org dashboard. Required-field validation stops saving with an empty form. No page errors. Backend not regression-tested (frontend only, as asked).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Admin review of pending volunteering", "issue": "AdminPendingVolunteers is only inside the 'Advanced' tab (legacy Admin.jsx rendered by AdminWorkspace). Admins land on 'Control centre' by default, and neither Control centre (no pending-volunteering count or card) nor Content > 'Pending' filter shows pending volunteering. Admins could easily miss listings from unapproved orgs.", "affected_selectors": ["admin-pending-volunteers"]}
+    ],
+    "design_issues": [
+      {"screen": "VolunteerFormDialog", "issues": ["Closing date uses the browser's native <input type=date> instead of the shadcn Calendar/Popover date picker"]},
+      {"screen": "Org dashboard volunteering rows (rejected)", "issues": ["A 'Not approved' listing only offers Edit/Remove. Editing it keeps status 'rejected', so there is no way to resubmit it for review (UX gap)"]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Show pending volunteering where admins will see it: add a count/card in AdminControlCentre and/or include pending volunteers in Content > Pending, or move AdminPendingVolunteers out of the Advanced tab",
+    "Optional: let orgs resubmit a rejected listing after editing (set status to pending), or explain why it was rejected",
+    "Optional: replace native date input with shadcn Calendar picker",
+    "Leftover seed/test records from earlier runs (ids vol-test-a117f9, vol-test-ce02a6, vol-test-5bfb28, vol-test-dfc885, titles TEST_Vol_*) are LIVE on the public /volunteering page and the blackrod-town-council page. They were not created by this run and were left alone; main agent should remove them"
+  ],
+  "critical_code_review_comments": [
+    "mailto body in VolunteerCard drops blank lines (filter(line !== '')), so the paragraph spacing ends up collapsed (cosmetic)",
+    "server.py is 11k+ lines; volunteer routes could be split into their own router module",
+    "PATCH by org on an approved listing from an unapproved org doesn't trigger re-review (acceptable per 'same as events')"
+  ],
+  "updated_files": ["/app/test_reports/iteration_30.json"],
+  "success_rate": {"backend": "not tested (frontend only)", "frontend": "100% of requested flows (8/8)"},
+  "seed_data_creation": "Created 3 TEST volunteer records (1 via UI, 2 pending via API with admin JWT). All 3 hard-deleted by id from test_database.volunteers afterwards.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "/admin renders AdminLive -> AdminWorkspace tabs; legacy Admin.jsx (with Pending events/volunteering) is only in the 'Advanced' tab (tab persisted in localStorage bn-admin-workspace-tab). Org session injection: localStorage rn-org-tokens={slug: token from POST /api/organisations/{slug}/auth/login (token already includes 'Bearer ')}, rn-role=org, rn-active-org=slug, rn-launch-notice-dismissed=1. Use page.request for API calls (python urllib gets 403 from the edge). Org dashboard route: /organisation-dashboard. Removing a listing is a soft delete (status 'removed')."
+}

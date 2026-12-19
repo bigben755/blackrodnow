@@ -4123,6 +4123,8 @@ async def update_volunteer(
             updates["paused_from_status"] = current
         elif requested == "approved" and current == "paused":
             updates["status"] = await _org_live_status(existing["orgSlug"]) if existing.get("paused_from_status") != "pending" else "pending"
+    if role != "admin" and current == "rejected" and updates:
+        updates["status"] = "pending"
     if not updates:
         return existing
     updates["updated_at"] = now_iso()

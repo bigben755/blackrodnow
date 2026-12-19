@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
 
-export const AdminPendingVolunteers = () => {
+export const AdminPendingVolunteers = ({ hideWhenEmpty = false, className = "mt-10" }) => {
     const { orgs, refresh } = useApp();
     const [items, setItems] = useState([]);
     const load = useCallback(() => {
@@ -24,8 +24,10 @@ export const AdminPendingVolunteers = () => {
         }
     };
 
+    if (hideWhenEmpty && items.length === 0) return null;
+
     return (
-        <section className="mt-10" data-testid="admin-pending-volunteers">
+        <section className={className} data-testid={hideWhenEmpty ? "control-centre-pending-volunteers" : "admin-pending-volunteers"}>
             <h2 className="font-display font-bold text-xl mb-3">Pending volunteering <span className="text-muted-foreground text-base">({items.length})</span></h2>
             {items.length === 0 ? (
                 <div className="rounded-3xl border border-dashed border-border p-6 text-sm text-muted-foreground">No volunteering opportunities waiting for approval.</div>

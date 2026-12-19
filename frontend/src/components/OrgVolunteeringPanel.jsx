@@ -70,8 +70,8 @@ export const OrgVolunteeringPanel = ({ slug }) => {
         setBusy(true);
         try {
             if (editing?.id) {
-                await api.updateVolunteer(editing.id, form, slug);
-                toast.success("Opportunity updated");
+                const updated = await api.updateVolunteer(editing.id, form, slug);
+                toast.success(editing.status === "rejected" && updated.status === "pending" ? "Resubmitted for approval" : "Opportunity updated");
             } else {
                 const created = await api.createVolunteer({ ...form, orgSlug: slug });
                 toast.success(created.status === "pending" ? "Sent for approval" : "Opportunity published", {

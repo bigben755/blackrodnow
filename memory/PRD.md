@@ -294,3 +294,13 @@ A modern community website for Blackrod, Bolton showcasing local events, clubs, 
 - Verified via curl: hide -> status hidden + dropped from public org list; restore -> approved. Cascade delete verified by code (not destructively run). Backend imports clean; frontend compiles.
 - REMAINING (plan Phase 1, NOT yet built): (2) reviewed claim flow -> approve sends set-password email; (3) newsletter copy explaining favourites->digest + auto-sync a subscriber's followed_orgs when they favourite after subscribing; (4) org public page split upcoming vs collapsed "Past events". Continue these next.
 - NOT deployed — redeploy needed for production.
+
+## 18 Sep 2026 — Phase 1 package (hide/restore/delete orgs, reviewed claims, follow sync, upcoming/past split) — DONE, tested (iteration_29)
+
+## 19 Dec 2026 — Volunteering managed from org dashboards — DONE, tested (iteration_30)
+- Org dashboard "Your volunteering opportunities" panel (OrgVolunteeringPanel + VolunteerFormDialog): add, edit, pause/resume, remove (soft, status=removed).
+- New fields: location, closing_date (auto-hides after date), contact_email (used by "Get in touch").
+- Go-live same as events: approved orgs publish instantly; unapproved orgs -> pending -> admin approves in Control centre (shown only when items pending) and Advanced tab (AdminPendingVolunteers). Editing a rejected listing resubmits it as pending.
+- Security: POST/PATCH/DELETE /api/volunteers now require org/admin auth (_require_org_write_access); previously unauthenticated. New GET /api/org/{slug}/volunteers, GET /api/admin/volunteers/pending, POST /api/admin/volunteers/{id}/review.
+- Public /api/volunteers + chatbot context exclude pending/paused/rejected/removed, closed, and hidden-org listings.
+
