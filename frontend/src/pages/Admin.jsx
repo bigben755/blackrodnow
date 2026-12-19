@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import RecurrenceFields, { buildRecurrencePayload } from "@/components/RecurrenceFields";
 import AiAuditCard from "@/components/AiAuditCard";
+import { AdminPendingVolunteers } from "@/components/AdminPendingVolunteers";
 import PushAnnounceCard from "@/components/PushAnnounceCard";
 
 export default function Admin() {
@@ -643,6 +644,8 @@ export default function Admin() {
                     </div>
                 )}
             </section>
+
+            <AdminPendingVolunteers />
 
             <section className="mt-10">
                 <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">

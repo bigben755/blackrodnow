@@ -233,7 +233,7 @@ export const OrgCard = ({ org }) => (
 export const VolunteerCard = ({ opp, orgName }) => {
     const { orgs } = useApp();
     const org = orgs.find((item) => item.slug === opp.orgSlug);
-    const suppliedEmail = String(org?.email || "").trim();
+    const suppliedEmail = String(opp.contact_email || org?.email || "").trim();
     const [showContactForm, setShowContactForm] = React.useState(false);
     const [contactBusy, setContactBusy] = React.useState(false);
     const [contactForm, setContactForm] = React.useState({
@@ -315,15 +315,31 @@ export const VolunteerCard = ({ opp, orgName }) => {
             <h3 className="font-display font-bold text-lg leading-tight">{opp.title}</h3>
             <p className="text-sm text-muted-foreground">{opp.description}</p>
             <div className="mt-2 grid grid-cols-1 gap-1.5 text-xs text-muted-foreground">
-                <span className="inline-flex items-center gap-2">
-                    <Users className="h-3.5 w-3.5" /> Age: {opp.age}
-                </span>
-                <span className="inline-flex items-center gap-2">
-                    <Clock className="h-3.5 w-3.5" /> {opp.time}
-                </span>
-                <span className="inline-flex items-center gap-2">
-                    <Tag className="h-3.5 w-3.5" /> {opp.skills}
-                </span>
+                {opp.age && (
+                    <span className="inline-flex items-center gap-2">
+                        <Users className="h-3.5 w-3.5" /> Age: {opp.age}
+                    </span>
+                )}
+                {opp.time && (
+                    <span className="inline-flex items-center gap-2">
+                        <Clock className="h-3.5 w-3.5" /> {opp.time}
+                    </span>
+                )}
+                {opp.skills && (
+                    <span className="inline-flex items-center gap-2">
+                        <Tag className="h-3.5 w-3.5" /> {opp.skills}
+                    </span>
+                )}
+                {opp.location && (
+                    <span className="inline-flex items-center gap-2" data-testid={`volunteer-location-${opp.id}`}>
+                        <MapPin className="h-3.5 w-3.5" /> {opp.location}
+                    </span>
+                )}
+                {opp.closing_date && (
+                    <span className="inline-flex items-center gap-2" data-testid={`volunteer-closing-${opp.id}`}>
+                        <CalendarDays className="h-3.5 w-3.5" /> Apply by {new Date(opp.closing_date).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
+                    </span>
+                )}
             </div>
             <button
                 type="button"

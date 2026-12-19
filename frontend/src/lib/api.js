@@ -871,15 +871,40 @@ export const api = {
 
     createVolunteer: (data) =>
         client
-            .post("/volunteers", data)
+            .post("/volunteers", data, {
+                headers: orgAuthHeaders(data.orgSlug),
+            })
             .then((r) => r.data),
 
-    updateVolunteer: (id, patch) =>
+    updateVolunteer: (id, patch, orgSlug) =>
         client
-            .patch(
-                `/volunteers/${id}`,
-                patch
-            )
+            .patch(`/volunteers/${id}`, patch, {
+                headers: orgAuthHeaders(orgSlug || patch.orgSlug),
+            })
+            .then((r) => r.data),
+
+    removeVolunteer: (id, orgSlug) =>
+        client
+            .delete(`/volunteers/${id}`, {
+                headers: orgAuthHeaders(orgSlug),
+            })
+            .then((r) => r.data),
+
+    orgVolunteers: (slug) =>
+        client
+            .get(`/org/${slug}/volunteers`, {
+                headers: orgAuthHeaders(slug),
+            })
+            .then((r) => r.data),
+
+    adminPendingVolunteers: () =>
+        client
+            .get("/admin/volunteers/pending")
+            .then((r) => r.data),
+
+    reviewVolunteer: (id, status) =>
+        client
+            .post(`/admin/volunteers/${id}/review`, { status })
             .then((r) => r.data),
 
     // ─────────────────────────────────────────────────────────

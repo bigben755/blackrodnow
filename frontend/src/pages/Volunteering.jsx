@@ -57,6 +57,11 @@ export default function Volunteering() {
                     <VolunteerCard key={v.id} opp={v} orgName={orgName(v.orgSlug)} />
                 ))}
             </div>
+            {filtered.length === 0 && (
+                <div data-testid="volunteering-empty" className="rounded-3xl border border-dashed border-border p-10 text-center text-sm text-muted-foreground">
+                    No volunteering opportunities here right now — check back soon.
+                </div>
+            )}
 
             {/* NEWSLETTER */}
             <NewsletterSection />

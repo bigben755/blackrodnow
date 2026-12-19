@@ -5,6 +5,7 @@ import { api, API } from "@/lib/api";
 import { CategoryBadge, formatDate, formatTime, Stat } from "@/components/Cards";
 import { localIso } from "@/lib/localTime";
 import OrgAvatar from "@/components/OrgAvatar";
+import { OrgVolunteeringPanel } from "@/components/OrgVolunteeringPanel";
 import {
     Wand2,
     Copy,
@@ -1121,6 +1122,8 @@ export default function OrgDashboard() {
                     )}
                 </div>
             </section>
+
+            <OrgVolunteeringPanel slug={selectedOrgSlug} />
 
             {/* SMART IMPORT */}
             <section

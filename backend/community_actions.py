@@ -453,7 +453,9 @@ def install_community_actions(*, app, api, db, public_url: str, admin_code: str)
         req: VolunteerContactReq,
         request: Request,
     ):
-        opportunity = await db.volunteers.find_one({"id": volunteer_id}, {"_id": 0})
+        opportunity = await db.volunteers.find_one(
+            {"id": volunteer_id, "status": {"$nin": ["pending", "rejected", "paused", "removed"]}}, {"_id": 0}
+        )
         if not opportunity:
             raise HTTPException(404, "Volunteer opportunity not found")
 
@@ -464,7 +466,7 @@ def install_community_actions(*, app, api, db, public_url: str, admin_code: str)
         # This endpoint is the fallback used when the organisation has not
         # supplied a public contact email. If one now exists, tell the browser
         # so it can use it instead of creating a dashboard notification.
-        public_email = str(org.get("email") or "").strip()
+        public_email = str(opportunity.get("contact_email") or org.get("email") or "").strip()
         if public_email:
             return {"ok": True, "mode": "email", "email": public_email}
 

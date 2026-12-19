@@ -935,13 +935,19 @@ class Venue(BaseModel):
 
 
 class VolunteerOpp(BaseModel):
-    id: str
+    id: str = Field(default_factory=lambda: new_id())
     title: str
     orgSlug: str
     description: str
     age: str = ""
     time: str = ""
     skills: str = ""
+    location: str = ""
+    closing_date: str = ""
+    contact_email: str = ""
+    status: str = ""
+    created_at: str = Field(default_factory=lambda: now_iso())
+    updated_at: str = ""
 
 
 class NewsletterEdition(BaseModel):
@@ -3993,16 +3999,89 @@ async def update_venue(venue_id: str, patch: VenuePatch):
     return updated
 
 
+VOL_NON_PUBLIC = ["pending", "rejected", "paused", "removed"]
+VOL_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+async def _public_volunteer_query() -> Dict[str, Any]:
+    today = datetime.now(ZoneInfo("Europe/London")).date().isoformat()
+    q: Dict[str, Any] = {
+        "status": {"$nin": VOL_NON_PUBLIC},
+        "$or": [{"closing_date": {"$in": [None, ""]}}, {"closing_date": {"$exists": False}}, {"closing_date": {"$gte": today}}],
+    }
+    hidden = await _hidden_org_slugs()
+    if hidden:
+        q["orgSlug"] = {"$nin": hidden}
+    return q
+
+
+def _clean_volunteer_fields(data: Dict[str, Any]) -> Dict[str, Any]:
+    for key in ("title", "description", "age", "time", "skills", "location", "closing_date", "contact_email"):
+        if key in data and data[key] is not None:
+            data[key] = str(data[key]).strip()
+    if "title" in data and not data["title"]:
+        raise HTTPException(400, "Please add a title")
+    if "description" in data and not data["description"]:
+        raise HTTPException(400, "Please add a description")
+    if data.get("contact_email"):
+        if not VOL_EMAIL_RE.match(data["contact_email"]):
+            raise HTTPException(400, "Contact email doesn't look right")
+        data["contact_email"] = data["contact_email"].lower()
+    if data.get("closing_date"):
+        try:
+            date_cls.fromisoformat(data["closing_date"])
+        except ValueError:
+            raise HTTPException(400, "Closing date must be a valid date")
+    return data
+
+
+async def _org_live_status(slug: str) -> str:
+    org = await _find_org(slug)
+    return "approved" if str(org.get("status") or "").strip().lower() == "approved" else "pending"
+
+
 @api.get("/volunteers")
 async def list_volunteers():
-    return await db.volunteers.find({}, {"_id": 0}).to_list(200)
+    return await db.volunteers.find(await _public_volunteer_query(), {"_id": 0}).to_list(500)
+
+
+@api.get("/org/{slug}/volunteers")
+async def list_org_volunteers(
+    slug: str,
+    org_auth: Optional[str] = Header(None, alias="X-Org-Auth"),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    _require_org_write_access(slug, org_auth, admin_code)
+    return await db.volunteers.find(
+        {"orgSlug": slug, "status": {"$ne": "removed"}}, {"_id": 0}
+    ).sort("created_at", -1).to_list(500)
 
 
 @api.post("/volunteers")
-async def create_volunteer(opp: VolunteerOpp):
-    await _find_org(opp.orgSlug)
-    await db.volunteers.insert_one(opp.model_dump())
-    return opp
+async def create_volunteer(
+    opp: VolunteerOpp,
+    org_auth: Optional[str] = Header(None, alias="X-Org-Auth"),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    role = _require_org_write_access(opp.orgSlug, org_auth, admin_code)
+    live_status = await _org_live_status(opp.orgSlug)
+    data = _clean_volunteer_fields(opp.model_dump())
+    data["id"] = new_id() if await db.volunteers.find_one({"id": data["id"]}, {"_id": 1}) else data["id"]
+    if role == "admin":
+        data["status"] = data["status"] if data["status"] in ("approved", "pending", "paused") else "approved"
+    else:
+        data["status"] = live_status
+    data["created_at"] = data["updated_at"] = now_iso()
+    await db.volunteers.insert_one(dict(data))
+    await _audit(
+        action="volunteer_created",
+        entity_type="site",
+        entity_id=data["id"],
+        summary=f"Volunteer opportunity created: {data['title']}",
+        meta={"kind": "volunteer", "org_slug": data["orgSlug"], "status": data["status"]},
+        actor="admin" if role == "admin" else "org",
+    )
+    return data
 
 
 class VolunteerPatch(BaseModel):
@@ -4012,23 +4091,105 @@ class VolunteerPatch(BaseModel):
     age: Optional[str] = None
     time: Optional[str] = None
     skills: Optional[str] = None
+    location: Optional[str] = None
+    closing_date: Optional[str] = None
+    contact_email: Optional[str] = None
+    status: Optional[Literal["approved", "paused", "pending", "rejected"]] = None
 
 
 @api.patch("/volunteers/{vol_id}")
-async def update_volunteer(vol_id: str, patch: VolunteerPatch):
-    existing = await db.volunteers.find_one({"id": vol_id}, {"_id": 0})
+async def update_volunteer(
+    vol_id: str,
+    patch: VolunteerPatch,
+    org_auth: Optional[str] = Header(None, alias="X-Org-Auth"),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    existing = await db.volunteers.find_one({"id": vol_id, "status": {"$ne": "removed"}}, {"_id": 0})
     if not existing:
         raise HTTPException(404, "Volunteer opportunity not found")
-    updates = patch.model_dump(exclude_none=True)
+    role = _require_org_write_access(existing.get("orgSlug") or "", org_auth, admin_code)
+    updates = _clean_volunteer_fields(patch.model_dump(exclude_none=True))
+    if "orgSlug" in updates and updates["orgSlug"] != existing.get("orgSlug"):
+        if role != "admin":
+            raise HTTPException(403, "Only Blackrod Now admins can move a listing to another organisation")
+        await _find_org(updates["orgSlug"])
+    requested = updates.pop("status", None)
+    current = existing.get("status") or "approved"
+    if requested:
+        if role == "admin":
+            updates["status"] = requested
+        elif requested == "paused" and current in ("approved", "pending"):
+            updates["status"] = "paused"
+            updates["paused_from_status"] = current
+        elif requested == "approved" and current == "paused":
+            updates["status"] = await _org_live_status(existing["orgSlug"]) if existing.get("paused_from_status") != "pending" else "pending"
     if not updates:
         return existing
-    if updates.get("orgSlug"):
-        await _find_org(updates["orgSlug"])
+    updates["updated_at"] = now_iso()
     await db.volunteers.update_one({"id": vol_id}, {"$set": updates})
-    updated = await db.volunteers.find_one({"id": vol_id}, {"_id": 0})
-    if not updated:
+    return await db.volunteers.find_one({"id": vol_id}, {"_id": 0})
+
+
+@api.delete("/volunteers/{vol_id}")
+async def remove_volunteer(
+    vol_id: str,
+    org_auth: Optional[str] = Header(None, alias="X-Org-Auth"),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    existing = await db.volunteers.find_one({"id": vol_id, "status": {"$ne": "removed"}}, {"_id": 0})
+    if not existing:
         raise HTTPException(404, "Volunteer opportunity not found")
-    return updated
+    role = _require_org_write_access(existing.get("orgSlug") or "", org_auth, admin_code)
+    await db.volunteers.update_one(
+        {"id": vol_id},
+        {"$set": {"status": "removed", "removed_from_status": existing.get("status") or "approved", "removed_at": now_iso()}},
+    )
+    await _audit(
+        action="volunteer_removed",
+        entity_type="site",
+        entity_id=vol_id,
+        summary=f"Volunteer opportunity removed: {existing.get('title') or vol_id}",
+        meta={"kind": "volunteer", "org_slug": existing.get("orgSlug")},
+        actor="admin" if role == "admin" else "org",
+    )
+    return {"ok": True, "id": vol_id}
+
+
+@api.get("/admin/volunteers/pending")
+async def admin_pending_volunteers(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    _require_admin_from_request(request, authorization, admin_code)
+    return await db.volunteers.find({"status": "pending"}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+
+class VolunteerReview(BaseModel):
+    status: Literal["approved", "rejected"]
+
+
+@api.post("/admin/volunteers/{vol_id}/review")
+async def admin_review_volunteer(
+    vol_id: str,
+    body: VolunteerReview,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    admin_code: Optional[str] = Header(None, alias="X-Admin-Code"),
+):
+    _require_admin_from_request(request, authorization, admin_code)
+    existing = await db.volunteers.find_one({"id": vol_id, "status": "pending"}, {"_id": 0})
+    if not existing:
+        raise HTTPException(404, "Pending volunteer opportunity not found")
+    await db.volunteers.update_one({"id": vol_id}, {"$set": {"status": body.status, "updated_at": now_iso()}})
+    await _audit(
+        action=f"volunteer_{body.status}",
+        entity_type="site",
+        entity_id=vol_id,
+        summary=f"Volunteer opportunity {body.status}: {existing.get('title') or vol_id}",
+        meta={"kind": "volunteer", "org_slug": existing.get("orgSlug")},
+    )
+    return {"ok": True, "id": vol_id, "status": body.status}
 
 
 # ─────────── Auth (JWT — admin + org) ───────────
@@ -5071,7 +5232,7 @@ async def _build_chat_context(days: int = 30) -> Dict[str, Any]:
     events = [ev for ev in events_all if _keep(ev)][:80]
 
     venues = await db.venues.find({}, {"_id": 0}).sort("name", 1).to_list(length=200)
-    volunteers = await db.volunteers.find({}, {"_id": 0}).sort("title", 1).to_list(length=200)
+    volunteers = await db.volunteers.find(await _public_volunteer_query(), {"_id": 0}).sort("title", 1).to_list(length=200)
 
     # Prefer explicit PUBLIC_URL, fall back to APP_URL supervisor env, else placeholder.
     site_url = (os.environ.get("PUBLIC_URL") or os.environ.get("APP_URL") or PUBLIC_URL).rstrip("/")
@@ -5130,6 +5291,8 @@ async def _build_chat_context(days: int = 30) -> Dict[str, Any]:
             "time": v.get("time") or "",
             "age": v.get("age") or "",
             "skills": v.get("skills") or "",
+            "location": v.get("location") or "",
+            "closing_date": v.get("closing_date") or "",
         }
 
     return {

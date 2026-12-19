@@ -1,0 +1,46 @@
+{
+  "summary": "Phase 1 tested end-to-end (backend pytest + Playwright UI). All 4 features work as specified. Backend 9/9 passed: hide/restore (removed from and returned to /organisations, /events, /feed, /calendar.ics), 403 without auth for hide/delete/claim-review, claim (msg<10 -> 400, duplicate pending same email case-insensitive -> 409, decline then reclaim allowed), approve creates owner invite expiring in 7 days, managed_by_org set, redeem works once (2nd -> 400), member login 200 (wrong pw 401), follow-after-subscribe adds to and remove pulls from subscriber followed_orgs, delete cascade (org 404, events/claims/members/invites gone). UI: org page shows Upcoming (future only) + collapsed <details> 'Past events (2)' that expands; claim dialog is one step (3 inputs + textarea), 'Request sent' toast, duplicate shows 409 message, short message blocked by minLength; follow toast 'Now following X' with digest description; newsletter copy mentions tapping the heart; Claims centre Approve & email link / Decline enabled and work (toasts, cards removed, DB status updated); Overview Hide -> Restore button + public events gone, Restore brings back, Delete with wrong typed name -> 'Name did not match — nothing was deleted', correct name deletes org + 3 events. Only throwaway TEST orgs were hidden/deleted. Found one critical security gap that existed before this work (admin list GET endpoints have no auth) and some smaller gaps in what hiding covers.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "GET /api/admin/subscribers", "issue": "No auth check. An unauthenticated request returns every subscriber's email, device_id, unsub_token and pref_token (checked: 200 with data). Anyone can harvest emails and change or unsubscribe other people's preferences. Existed before this work.", "priority": "CRITICAL"},
+      {"endpoint": "GET /api/admin/org-edit-requests", "issue": "No auth check (server.py ~2500). Unauthenticated requests get 200 and would see claimants' names, emails, phone numbers and relationship notes, which the new claim form now collects. Add _require_admin_from_request.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/organisations/{slug}", "issue": "A hidden org still returns 200 to the public, so its page stays reachable by direct URL and can still be claimed (POST /claim -> 200)."},
+      {"endpoint": "GET /api/events/{id}", "issue": "A hidden org's event is still returned by its id (200)."},
+      {"endpoint": "GET /api/events?include_pending=true", "issue": "Public parameter skips the hidden-org filter (and also shows pending/archived events). It should require admin."},
+      {"endpoint": "POST /api/admin/organisations/{slug}/hide", "issue": "Hiding an org that is already hidden overwrites hidden_from_status with 'hidden', so the original status (e.g. pending) is lost and Restore falls back to 'approved'. Skip the update when it is already hidden."},
+      {"endpoint": "DELETE /api/admin/organisations/{slug}", "issue": "Cascade leaves the deleted slug in follows.orgs and subscribers.followed_orgs. Also uses blocking requests.delete inside an async handler; use asyncio.to_thread."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Admin > Claims centre", "issues": ["Leftover relationship-verification UI: 'Record manual verification' button and the amber warning 'No established email is held, so an independent email confirmation cannot be sent' still show on every claim card, even though admin review is now the only check. Confusing; remove or reword."]},
+      {"screen": "Admin > Control centre", "issues": ["Profile claims card still says 'Verify the claimant's authority before granting access'. Outdated copy."]},
+      {"screen": "Header nav (1920px)", "issues": ["The 'Volunteering' nav item is clipped/overlapped by the 'Get the app' button ('Voluntee' visible)."]},
+      {"screen": "Org page 'Get in touch' card", "issues": ["When the org has no contact details, four bare icons render with no text. Hide empty rows."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter29_org_hide_claims_follow.py", "/app/test_reports/pytest/iter29.xml"],
+  "action_items": [
+    "Add admin auth to GET /api/admin/subscribers and GET /api/admin/org-edit-requests (PII leak). Check other /api/admin/* GET routes too.",
+    "Return 404 for hidden orgs from public GET /api/organisations/{slug} and GET /api/events/{id}, block claims on hidden orgs, and require admin for include_pending=true.",
+    "Make hide idempotent (keep the original hidden_from_status).",
+    "On org delete, $pull the slug from follows.orgs and subscribers.followed_orgs.",
+    "Remove the stale manual-verification UI and copy in the Claims centre and Control centre.",
+    "Fix the header nav overlap of 'Volunteering' and 'Get the app' at desktop width."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 11k+ lines; the community_actions.py route override (remove the route, re-register it, call the original) is fragile. Keep claim review in one place.",
+    "review_org_edit_request in server.py has no auth; it relies on community_actions overriding it. If that override fails to find the route, approval becomes public. Add the auth check in the base handler too.",
+    "Rejection email still says 'we were not able to verify your ownership'. Fine, but match it to the new admin-review wording."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter29_org_hide_claims_follow.py"],
+  "success_rate": {"backend": "100% (9/9 requested flows); 2 auth gaps found in related admin list endpoints", "frontend": "100% of requested flows"},
+  "seed_data_creation": "Only throwaway records: orgs test-iter29-*, test-edge29-*, test-ui29-org with TEST_ events, claims, invites and members, plus subscribers test-*@example.com. All deleted (verified 0 remaining in Mongo); no org left hidden; no pre-existing org touched.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Admin UI: set localStorage rn-admin-jwt (from POST /api/auth/admin/login) and rn-launch-notice-dismissed=1 via add_init_script. Admin tabs have no testids; use get_by_role('button', name='Organisations', exact=True) (the header also has a 'For organisations' button) and button:has-text('Claims'). Approve/decline/delete use window.confirm/prompt; handle them with page.on('dialog'). Create events with header X-Admin-Code: Blackr0dN0w!& and status approved. Run the pytest file with REACT_APP_BACKEND_URL exported; it cleans up via cascade delete."
+}
